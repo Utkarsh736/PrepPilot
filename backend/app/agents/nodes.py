@@ -178,6 +178,30 @@ def _condense(llm, template: str, chunks_text: str) -> str:
 
 def context_node(state: ChatState) -> dict:
     t0 = time.time()
+
+    # Nothing was uploaded → there is nothing to retrieve. Skip Chroma (and
+    # therefore the embedding model) entirely so the first chat is instant.
+    if not state.get("doc_types_present"):
+        update = {
+            "context_chunks": [],
+            "context_text": "",
+            "profile_summary": "",
+            "jd_summary": "",
+            "has_profile": False,
+            "has_jd": False,
+            "sources": [],
+        }
+        update.update(
+            _pipeline(
+                state,
+                "context",
+                "Knowledge Base Retrieval",
+                "skipped (no documents uploaded)",
+                (time.time() - t0) * 1000,
+            )
+        )
+        return update
+
     sid = state["session_id"]
     intent = state.get("intent", "general")
     query = state.get("user_message", "") or state.get("pending_question", "") or "candidate background"
