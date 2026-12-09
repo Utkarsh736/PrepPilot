@@ -106,6 +106,26 @@ Edit `backend/.env` — you only need **one**:
 
 No key? The app runs in **Demo Mode**. Switch providers anytime from the sidebar; `MODEL_PROVIDER` sets the default.
 
+### Configuration
+
+All settings are environment variables (see `backend/.env.example`):
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `MODEL_PROVIDER` | `gemini` | Default provider: `gemini`, `groq`, `openrouter`, or `demo` |
+| `LLM_TEMPERATURE` | `0.7` | Sampling temperature for chat models |
+| `RAG_TOP_K` | `8` | Chunks retrieved per knowledge base query |
+| `DATA_DIR` | `backend/data` | Session JSON + Chroma persistence directory |
+| `CORS_ORIGINS` | `*` | Comma-separated browser origins allowed to call the API |
+| `MAX_UPLOAD_BYTES` | `8388608` | Per-file upload limit |
+| `EMBEDDING_PROVIDER` | `gemini` | `gemini` uses `text-embedding-004` when a key exists |
+| `EMBEDDING_PREWARM` | `auto` | `auto` warms when cached, `always` downloads at startup, `off` stays lazy |
+| `EMBEDDING_READY_REQUIRED` | `false` | Fail startup when the local embedding model is not ready |
+
+The local MiniLM model is baked into the Docker image and cached under
+`/app/.cache/chroma`, so uploads never pay the one-time download in production.
+Chat with no documents never loads the embedding model at all.
+
 ---
 
 ## Using it
@@ -128,7 +148,6 @@ No key? The app runs in **Demo Mode**. Switch providers anytime from the sidebar
 | `backend/run.sh` | Install deps (if needed) and start FastAPI with reload |
 | `scripts/test_backend.sh` | Curl-based smoke tests against a running backend |
 | `scripts/make_test_pdfs.py` | Generate sample PDFs for manual testing |
-| `scripts/e2e-verify.sh` | End-to-end verification helper |
 
 ---
 
@@ -189,4 +208,4 @@ No secrets required for the default gate.
 ### Productionization roadmap
 
 See the Milestone A–D plan (eval harness → packaging → observability → CI).
-Baseline tag: `v0.3.0-baseline`. Active work lives on `productionization`.
+Active work lives on `main`.
