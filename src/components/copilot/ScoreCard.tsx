@@ -121,7 +121,18 @@ export function ScoreCard({ evaluation }: { evaluation: Evaluation }) {
             <ul className="space-y-1.5">
               {evaluation.improvements.map((s, i) => (
                 <li key={i} className="text-xs leading-relaxed text-foreground/90">
-                  · {typeof s === "string" ? s : `${s.issue} → ${s.fix}`}
+                  ·{" "}
+                  {typeof s === "string" ? (
+                    s
+                  ) : (
+                    <>
+                      {s.section && (
+                        <span className="font-medium">{s.section}: </span>
+                      )}
+                      {s.issue}{" "}
+                      <span className="text-muted-foreground">→ {s.fix}</span>
+                    </>
+                  )}
                 </li>
               ))}
             </ul>

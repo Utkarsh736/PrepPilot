@@ -22,11 +22,18 @@ export interface SourceRef {
   type: DocType;
 }
 
+/** Structured resume fix returned by the critic (section + issue + rewrite). */
+export interface ResumeImprovement {
+  section?: string;
+  issue: string;
+  fix: string;
+}
+
 export interface Evaluation {
   overall: number;
   dimensions: Record<string, number>;
   strengths?: string[];
-  improvements?: string[];
+  improvements?: Array<string | ResumeImprovement>;
   star?: Record<string, string>;
   method?: string;
   word_count?: number;
