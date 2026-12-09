@@ -45,15 +45,17 @@ log = logging.getLogger("preppilot")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     mode = "AI providers active" if settings.any_key_configured else "DEMO MODE (no API keys)"
+    prewarm_local_embeddings()
     emb = embedding_info()
     log.info(
-        "Prep Pilot backend up — %s | default=%s | embeddings=%s | cors=%s",
+        "Prep Pilot backend up — %s | default=%s | embeddings=%s (%s, cache=%s) | cors=%s",
         mode,
         settings.active_provider,
         emb.get("provider"),
+        emb.get("status"),
+        emb.get("cache_present"),
         cors_origins(),
     )
-    prewarm_local_embeddings()
     yield
     log.info("Prep Pilot backend shutting down")
 

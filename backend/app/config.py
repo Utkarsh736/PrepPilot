@@ -86,6 +86,8 @@ class Settings:
     rag_top_k: int
     data_dir: Path
     embedding_provider: str
+    embedding_prewarm: str
+    embedding_ready_required: bool
     providers: dict[str, ProviderInfo] = field(default_factory=_providers)
 
     @property
@@ -130,6 +132,8 @@ settings = Settings(
     rag_top_k=int(_env("RAG_TOP_K", "8")),
     data_dir=Path(_env("DATA_DIR", str(BACKEND_DIR / "data"))).resolve(),
     embedding_provider=_env("EMBEDDING_PROVIDER", "gemini").lower(),
+    embedding_prewarm=_env("EMBEDDING_PREWARM", "auto").lower(),
+    embedding_ready_required=_bool("EMBEDDING_READY_REQUIRED", False),
 )
 
 settings.data_dir.mkdir(parents=True, exist_ok=True)

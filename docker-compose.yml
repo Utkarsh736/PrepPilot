@@ -9,10 +9,12 @@ services:
     environment:
       MODEL_PROVIDER: demo
       DATA_DIR: /app/data
+      EMBEDDING_PREWARM: auto
       CORS_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
       MAX_UPLOAD_BYTES: "8388608"
     volumes:
       - preppilot-data:/app/data
+      - preppilot-embed-cache:/app/.cache/chroma
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
       interval: 15s
@@ -33,3 +35,4 @@ services:
 
 volumes:
   preppilot-data:
+  preppilot-embed-cache:

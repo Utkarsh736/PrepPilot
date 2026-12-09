@@ -19,13 +19,13 @@ import re
 import threading
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from langchain_chroma import Chroma
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.config import settings
 
-_lock = threading.Lock()
 _splitter = RecursiveCharacterTextSplitter(
     chunk_size=900,
     chunk_overlap=120,
@@ -39,35 +39,106 @@ _splitter = RecursiveCharacterTextSplitter(
 
 _embedding_fn = None
 _embedding_name = ""
+_embedding_kind = ""
+_embedding_initialized = False
+_embedding_status = "not_loaded"
+_embedding_error = ""
+_embedding_init_lock = threading.Lock()
+_warm_lock = threading.Lock()
+_warm_started = False
+
+
+class _LocalMiniLMEmbeddings:
+    """LangChain adapter around one shared, process-wide MiniLM instance.
+
+    Chroma's ONNX embedding function downloads lazily on first call. Language
+    model warmup and the first upload can race, so every call goes through the
+    same instance and the same lock.
+    """
+
+    def __init__(self, embedding_function):
+        self._fn = embedding_function
+        self._lock = threading.Lock()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        global _embedding_status, _embedding_error
+        with self._lock:
+            try:
+                embeddings = self._fn(list(texts))
+            except Exception as exc:
+                _embedding_status = "error"
+                _embedding_error = str(exc)[:300]
+                raise
+            _embedding_status = "ready"
+            _embedding_error = ""
+            return [list(map(float, embedding)) for embedding in embeddings]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
+
+
+def _local_model_cache_present() -> bool:
+    try:
+        from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
+
+        folder = Path(ONNXMiniLM_L6_V2.DOWNLOAD_PATH) / ONNXMiniLM_L6_V2.EXTRACTED_FOLDER_NAME
+        return (folder / "model.onnx").is_file() and (folder / "tokenizer.json").is_file()
+    except Exception:
+        return False
 
 
 def _get_embedding_function():
-    """Gemini embeddings if a key exists, else Chroma's local default."""
-    global _embedding_fn, _embedding_name
-    if _embedding_fn is not None:
+    """Gemini embeddings if a key exists, else one shared local MiniLM."""
+    global _embedding_fn, _embedding_name, _embedding_kind, _embedding_initialized
+    if _embedding_initialized:
         return _embedding_fn, _embedding_name
 
-    use_gemini = settings.embedding_provider == "gemini" and settings.google_key
-    if use_gemini:
-        try:
-            from langchain_google_genai import GoogleGenerativeAIEmbeddings
-
-            # wrap to keep lazy + robust: if Google fails at call time we raise
-            # a clear error rather than crash the whole app at import time.
-            _embedding_fn = GoogleGenerativeAIEmbeddings(model="models/text-embedding-004")
-            _embedding_name = "gemini:text-embedding-004"
+    with _embedding_init_lock:
+        if _embedding_initialized:
             return _embedding_fn, _embedding_name
-        except Exception:
-            pass
-    # fallback: None tells langchain-chroma to use chromadb's DefaultEmbeddingFunction
-    _embedding_fn = None
-    _embedding_name = "local:all-MiniLM-L6-v2 (chromadb default)"
-    return None, _embedding_name
+
+        use_gemini = settings.embedding_provider == "gemini" and settings.google_key
+        if use_gemini:
+            try:
+                from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+                _embedding_fn = GoogleGenerativeAIEmbeddings(
+                    model="models/text-embedding-004"
+                )
+                _embedding_name = "gemini:text-embedding-004"
+                _embedding_kind = "gemini"
+                _embedding_initialized = True
+                return _embedding_fn, _embedding_name
+            except Exception:
+                pass
+
+        try:
+            from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
+
+            local = ONNXMiniLM_L6_V2()
+            _embedding_fn = _LocalMiniLMEmbeddings(local)
+            _embedding_name = "local:all-MiniLM-L6-v2 (chromadb onnx)"
+            _embedding_kind = "local"
+        except Exception as exc:
+            # Let langchain-chroma use its own default as a last resort.
+            _embedding_fn = None
+            _embedding_name = "local:all-MiniLM-L6-v2 (chromadb default)"
+            _embedding_kind = "local"
+            _embedding_error = str(exc)[:300]
+
+        _embedding_initialized = True
+        return _embedding_fn, _embedding_name
 
 
 def embedding_info() -> dict:
-    fn, name = _get_embedding_function()
-    return {"provider": name, "kind": "gemini" if fn is not None else "local"}
+    _, name = _get_embedding_function()
+    return {
+        "provider": name,
+        "kind": _embedding_kind or "local",
+        "status": _embedding_status,
+        "cache_present": _local_model_cache_present() if _embedding_kind == "local" else True,
+        "error": _embedding_error,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -255,25 +326,61 @@ class VectorStore:
 # Pre-warm the local embedding model so the first upload isn't slow
 # ---------------------------------------------------------------------------
 
+
+def _warm_embeddings() -> None:
+    global _embedding_status, _embedding_error
+    try:
+        fn, _ = _get_embedding_function()
+        if _embedding_kind != "local" or fn is None:
+            return
+        _embedding_status = "warming"
+        fn.embed_query("warmup")
+        _embedding_status = "ready"
+        _embedding_error = ""
+    except Exception as exc:
+        _embedding_status = "error"
+        _embedding_error = str(exc)[:300]
+
+
 def prewarm_local_embeddings() -> None:
-    """Download/initialize the MiniLM model in a background thread."""
+    """Warm the local MiniLM model according to EMBEDDING_PREWARM.
 
-    def _do():
-        try:
-            fn, name = _get_embedding_function()
-            if fn is not None:
-                fn.embed_query("warmup")
-                return
-            # local default EF via a throwaway collection
-            import chromadb
+    * off    — never warm at startup.
+    * auto   — warm only when the model cache is already present.
+    * always — warm even when that means downloading the model first.
 
-            client = chromadb.PersistentClient(path=str(settings.data_dir / "chroma" / "_warmup"))
-            client.get_or_create_collection("warmup").add(
-                ids=["w"], documents=["warmup"], metadatas=[{"t": 1}]
+    Warmup is synchronous on purpose: the backend should not accept uploads
+    while the embedding model is still loading, and a daemon thread can race
+    with interpreter shutdown. Chat with no documents never calls this path,
+    so a bare demo session stays instant and does not need the model at all.
+    """
+    global _warm_started
+
+    mode = (settings.embedding_prewarm or "auto").lower()
+    if mode not in ("auto", "always", "off"):
+        mode = "auto"
+    if mode == "off":
+        return
+
+    fn, _ = _get_embedding_function()
+    if _embedding_kind != "local" or fn is None:
+        return
+    if mode == "auto" and not _local_model_cache_present():
+        if settings.embedding_ready_required:
+            raise RuntimeError(
+                "EMBEDDING_READY_REQUIRED is set but the local embedding model "
+                "is not cached; run with EMBEDDING_PREWARM=always to download it"
             )
-            client.delete_collection("warmup")
-            _ = name
-        except Exception:
-            pass
+        return
 
-    threading.Thread(target=_do, daemon=True).start()
+    with _warm_lock:
+        if _warm_started:
+            return
+        _warm_started = True
+
+    _warm_embeddings()
+
+    if settings.embedding_ready_required and _embedding_status != "ready":
+        raise RuntimeError(
+            f"Embedding model is not ready: {_embedding_error or _embedding_status}"
+        )
