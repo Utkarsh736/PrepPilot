@@ -8,6 +8,7 @@ so the whole product stays usable without any key.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import lru_cache
 
 from app.config import settings
@@ -25,14 +26,56 @@ class LLMInfo:
         return f"LLMInfo({self.provider}:{self.model}, demo={self.demo})"
 
 
+@dataclass(frozen=True)
+class ProviderResolution:
+    """The provider that will actually serve a request, plus why."""
+
+    requested: str
+    provider: str
+    fallback_used: bool = False
+    fallback_reason: str = ""
+
+
+def resolve_provider_info(requested: str | None) -> ProviderResolution:
+    """Map a requested provider to one that is usable, with fallback details.
+
+    Demo Mode is an explicit user choice: it always wins, even when API keys
+    happen to be configured in the environment.
+    """
+    req = (requested or "").strip().lower()
+
+    if req == "demo":
+        return ProviderResolution("demo", "demo")
+
+    if req and req != "auto":
+        info = settings.providers.get(req)
+        active = settings.active_provider
+        if info is None:
+            return ProviderResolution(
+                req,
+                active,
+                fallback_used=active != req,
+                fallback_reason=(
+                    f"unknown provider '{req}'; using {active}" if active != req else ""
+                ),
+            )
+        if info.available:
+            return ProviderResolution(req, req)
+        return ProviderResolution(
+            req,
+            active,
+            fallback_used=True,
+            fallback_reason=(
+                f"provider '{req}' has no API key ({info.env_key}); using {active}"
+            ),
+        )
+
+    return ProviderResolution(req or "auto", settings.active_provider)
+
+
 def resolve_provider(requested: str | None) -> str:
     """Map a requested provider to one that is actually usable."""
-    if requested and requested != "demo":
-        info = settings.providers.get(requested)
-        if info and info.available:
-            return requested
-    # fall back to the configured default / any available key
-    return settings.active_provider
+    return resolve_provider_info(requested).provider
 
 
 def get_llm(provider: str | None = None, temperature: float | None = None):

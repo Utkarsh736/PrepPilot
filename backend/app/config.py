@@ -97,7 +97,10 @@ class Settings:
         no API keys at all.
         """
         default = self.default_provider
-        if default != "demo" and default in self.providers and self.providers[default].available:
+        # An explicit demo default always wins, even when keys are present.
+        if default == "demo":
+            return "demo"
+        if default in self.providers and self.providers[default].available:
             return default
         for pid, info in self.providers.items():
             if info.available:
