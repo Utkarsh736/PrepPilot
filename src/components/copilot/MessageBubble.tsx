@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { FileText, User } from "lucide-react";
+import { AlertTriangle, FileText, User } from "lucide-react";
 import { BrandMark } from "@/components/brand";
 import type { ChatMessage, DocType } from "@/lib/types";
 import { PipelineTrace } from "./PipelineTrace";
@@ -78,6 +78,17 @@ export function MessageBubble({ message }: { message: ChatMessage }) {
                 </span>
                 {meta.model && (
                   <span className="font-mono text-[10px] text-muted-foreground">{meta.model}</span>
+                )}
+                {meta.fallback_used && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[9px] font-medium uppercase tracking-wide text-amber-800"
+                    title={meta.fallback_reason || undefined}
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5" />
+                    {meta.provider_used === "demo"
+                      ? "fell back to Demo Mode"
+                      : `fell back to ${meta.provider_used ?? "another provider"}`}
+                  </span>
                 )}
               </div>
             )}

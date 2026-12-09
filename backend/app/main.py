@@ -33,7 +33,7 @@ from app.config import (
     max_upload_bytes,
     settings,
 )
-from app.llm import llm_info
+from app.llm import llm_info, resolve_provider_info
 from app.rag import sessions as sess
 from app.rag.parser import ParseError, parse_pasted_text, parse_upload
 from app.rag.store import VectorStore, embedding_info, prewarm_local_embeddings
@@ -290,12 +290,17 @@ async def chat(req: ChatRequest):
     sess.update_interview(session, mode=mode)
 
     iv = session["interview"]
+    resolution = resolve_provider_info(req.provider)
     state = {
         "session_id": session["session_id"],
         "user_message": req.message.strip(),
         "history": sess.history_excerpt(session),
         "selected_mode": mode,
-        "provider": req.provider or "",
+        "provider": resolution.provider,
+        "provider_requested": resolution.requested,
+        "provider_used": resolution.provider,
+        "fallback_used": resolution.fallback_used,
+        "fallback_reason": resolution.fallback_reason,
         "pending_question": iv.get("pending_question", ""),
         "asked_questions": list(iv.get("asked_questions") or []),
         "interview_current_type": iv.get("current_type", ""),
@@ -313,6 +318,11 @@ async def chat(req: ChatRequest):
 
     elapsed = time.time() - t0
 
+    provider_used = result.get("provider_used") or resolution.provider
+    fallback_used = bool(result.get("fallback_used", resolution.fallback_used))
+    fallback_reason = result.get("fallback_reason") or resolution.fallback_reason
+    used_info = llm_info(provider_used)
+
     # ---- persist session updates ----
     sess.add_message(session, "user", req.message.strip())
     meta = {
@@ -320,8 +330,12 @@ async def chat(req: ChatRequest):
         "interview_type": result.get("interview_type"),
         "sources": result.get("sources") or [],
         "pipeline": result.get("pipeline") or [],
-        "provider": llm_info(req.provider).provider,
-        "model": llm_info(req.provider).model,
+        "provider": used_info.provider,
+        "model": used_info.model,
+        "provider_requested": resolution.requested,
+        "provider_used": provider_used,
+        "fallback_used": fallback_used,
+        "fallback_reason": fallback_reason,
         "evaluation": result.get("evaluation"),
         "elapsed_s": round(elapsed, 2),
     }
@@ -345,8 +359,12 @@ async def chat(req: ChatRequest):
         "evaluation": result.get("evaluation"),
         "sources": result.get("sources") or [],
         "pipeline": result.get("pipeline") or [],
-        "provider": llm_info(req.provider).provider,
-        "model": llm_info(req.provider).model,
+        "provider": used_info.provider,
+        "model": used_info.model,
+        "provider_requested": resolution.requested,
+        "provider_used": provider_used,
+        "fallback_used": fallback_used,
+        "fallback_reason": fallback_reason,
         "flags": sess.context_flags(session),
         "elapsed_s": round(elapsed, 2),
     }

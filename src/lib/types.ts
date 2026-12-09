@@ -41,6 +41,10 @@ export interface ChatMeta {
   pipeline?: PipelineStep[];
   provider?: string;
   model?: string;
+  provider_requested?: string;
+  provider_used?: string;
+  fallback_used?: boolean;
+  fallback_reason?: string;
   evaluation?: Evaluation | null;
   elapsed_s?: number;
 }
@@ -113,6 +117,10 @@ export interface ChatResponse {
   pipeline: PipelineStep[];
   provider: string;
   model: string;
+  provider_requested: string;
+  provider_used: string;
+  fallback_used: boolean;
+  fallback_reason: string;
   flags: ContextFlags;
   elapsed_s: number;
 }

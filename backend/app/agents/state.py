@@ -19,6 +19,10 @@ class ChatState(TypedDict, total=False):
     history: list[dict]              # [{"role","content"}]
     selected_mode: str               # auto | hr | technical | coding | culture_fit
     provider: str                    # gemini | groq | openrouter | demo
+    provider_requested: str          # what the client asked for ("auto" if unspecified)
+    provider_used: str               # what actually produced the answer
+    fallback_used: bool
+    fallback_reason: str
 
     # ---- session snapshot (read-only inputs) ----
     pending_question: str

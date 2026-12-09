@@ -39,6 +39,45 @@ def _pipeline(state: ChatState, node: str, label: str, detail: str, ms: float) -
     }
 
 
+def _provider_update(
+    state: ChatState,
+    *,
+    llm_used: bool,
+    demo_reason: str = "",
+    error: str = "",
+) -> dict:
+    """Record which provider actually produced the answer.
+
+    A configured provider can still degrade to Demo Mode when the call fails
+    or when the agent deliberately uses a deterministic fallback (for example,
+    resume tailoring without documents).
+    """
+    configured = state.get("provider") or "demo"
+    inherited_fallback = bool(state.get("fallback_used", False))
+    inherited_reason = state.get("fallback_reason", "")
+
+    if llm_used:
+        return {
+            "provider_used": configured,
+            "fallback_used": inherited_fallback,
+            "fallback_reason": inherited_reason,
+        }
+
+    if configured == "demo":
+        return {
+            "provider_used": "demo",
+            "fallback_used": inherited_fallback,
+            "fallback_reason": inherited_reason,
+        }
+
+    reason = error or demo_reason or "provider call failed; using Demo Mode"
+    return {
+        "provider_used": "demo",
+        "fallback_used": True,
+        "fallback_reason": reason[:300],
+    }
+
+
 def _sources_from_chunks(chunks) -> list[dict]:
     out, seen = [], set()
     for c in chunks or []:
@@ -267,6 +306,8 @@ def interview_node(state: ChatState) -> dict:
     update: dict = {"new_interview_type": itype, "turn_increment": 1}
     evaluation = None
     llm = get_llm(state.get("provider"))
+    llm_used = False
+    llm_error = ""
 
     # ---- structured scoring when the user answered ----
     if is_answer and pending:
@@ -306,9 +347,10 @@ def interview_node(state: ChatState) -> dict:
                     ("human", user_message),
                 ]
             ).content.strip()
+            llm_used = True
         except Exception as e:  # LLM failed mid-flight → demo fallback
             reply = None
-            state = {**state, "_llm_error": str(e)}  # logged, not exposed
+            llm_error = f"{type(e).__name__}: {e}"
     else:
         reply = None
 
@@ -318,6 +360,9 @@ def interview_node(state: ChatState) -> dict:
             state.get("context_chunks"), state.get("context_text", ""),
         )
         update["score_to_append"] = evaluation if is_answer else None
+        update.update(_provider_update(state, llm_used=False, error=llm_error))
+    else:
+        update.update(_provider_update(state, llm_used=True))
 
     # ---- update interview session state ----
     question = _extract_question(reply)
@@ -350,6 +395,8 @@ def resume_node(state: ChatState) -> dict:
     t0 = time.time()
     llm = get_llm(state.get("provider"))
     reply = None
+    llm_used = False
+    llm_error = ""
 
     if llm is not None and (state.get("has_profile") or state.get("context_chunks")):
         sys_prompt = prompts.render(
@@ -362,17 +409,28 @@ def resume_node(state: ChatState) -> dict:
             reply = llm.invoke(
                 [("system", sys_prompt), ("human", state.get("user_message", "Tailor my resume for this role."))]
             ).content
-        except Exception:
+            llm_used = True
+        except Exception as e:
             reply = None
+            llm_error = f"{type(e).__name__}: {e}"
 
     if reply is None:
         reply = fallbacks.demo_tailor_resume(state.get("context_chunks"), state.get("has_jd", False))
+        provider_update = _provider_update(
+            state,
+            llm_used=False,
+            demo_reason="no documents to tailor; used template guidance",
+            error=llm_error,
+        )
+    else:
+        provider_update = _provider_update(state, llm_used=True)
 
     update = {
         "response": reply,
         "new_pending_question": "",
         "evaluation": None,
     }
+    update.update(provider_update)
     update.update(
         _pipeline(
             state, "resume", "Resume Tailor",
@@ -410,6 +468,8 @@ def critique_node(state: ChatState) -> dict:
     llm = get_llm(state.get("provider"))
     evaluation = None
     reply = None
+    llm_used = False
+    llm_error = ""
 
     if llm is not None:
         sys_prompt = prompts.render(
@@ -423,8 +483,12 @@ def critique_node(state: ChatState) -> dict:
                 [("system", sys_prompt), ("human", "Review this resume draft.")]
             ).content
             evaluation = _parse_json_block(raw)
-        except Exception:
+            llm_used = evaluation is not None
+            if not llm_used:
+                llm_error = "LLM returned an unparseable review; used heuristic scoring"
+        except Exception as e:
             evaluation = None
+            llm_error = f"{type(e).__name__}: {e}"
 
     if evaluation is None:
         evaluation = fallbacks.demo_critique_resume(draft, state.get("context_text", ""), state.get("has_jd", False))
@@ -464,6 +528,14 @@ def critique_node(state: ChatState) -> dict:
         "evaluation": {"overall": overall, "dimensions": dims, "method": evaluation.get("method", "llm")},
         "new_pending_question": "",
     }
+    update.update(
+        _provider_update(
+            state,
+            llm_used=llm_used,
+            demo_reason="heuristic scoring selected",
+            error=llm_error,
+        )
+    )
     update.update(_pipeline(state, "critique", "Resume Critic", f"scored draft {overall}/10", (time.time() - t0) * 1000))
     return update
 
@@ -477,6 +549,8 @@ def general_node(state: ChatState) -> dict:
     t0 = time.time()
     llm = get_llm(state.get("provider"))
     reply = None
+    llm_used = False
+    llm_error = ""
 
     if llm is not None:
         sys_prompt = prompts.render(
@@ -487,8 +561,10 @@ def general_node(state: ChatState) -> dict:
         )
         try:
             reply = llm.invoke([("system", sys_prompt), ("human", state.get("user_message", ""))]).content.strip()
-        except Exception:
+            llm_used = True
+        except Exception as e:
             reply = None
+            llm_error = f"{type(e).__name__}: {e}"
 
     if reply is None:
         reply = fallbacks.demo_general_reply(
@@ -499,6 +575,14 @@ def general_node(state: ChatState) -> dict:
         )
 
     update = {"response": reply, "new_pending_question": ""}
+    update.update(
+        _provider_update(
+            state,
+            llm_used=llm_used,
+            demo_reason="template reply selected",
+            error=llm_error,
+        )
+    )
     grounded = state.get("has_profile") or state.get("has_jd")
     update.update(
         _pipeline(state, "general", "Career Assistant",
