@@ -1,0 +1,202 @@
+"""Process-local metrics and operational helpers.
+
+The backend is intentionally dependency-light: a small in-memory registry is
+enough to expose useful counters through ``/api/metrics`` without adding a
+Prometheus stack. Counters reset when the process restarts.
+
+This module is also the home for request IDs, structured request logging and
+LLM usage accounting. Import it from the API layer and the agent nodes.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+from collections import Counter, deque
+
+_STARTED_AT = time.time()
+_LOCK = threading.Lock()
+
+_REQUEST_TOTAL = 0
+_STATUS_COUNTS: Counter[str] = Counter()
+_ROUTE_COUNTS: Counter[str] = Counter()
+_RATE_LIMITED: Counter[str] = Counter()
+_LATENCIES: deque[float] = deque(maxlen=2000)
+_LATENCY_SUM = 0.0
+_LATENCY_MAX = 0.0
+
+_PROVIDER_CALLS: Counter[str] = Counter()
+_PROVIDER_FAILURES: Counter[str] = Counter()
+_INPUT_TOKENS: Counter[str] = Counter()
+_OUTPUT_TOKENS: Counter[str] = Counter()
+_COSTS: Counter[str] = Counter()
+_FALLBACKS: Counter[str] = Counter()
+
+# Approximate USD per 1K tokens. Free-tier providers are deliberately 0.
+_MODEL_PRICES: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash": (0.0, 0.0),
+    "gemini-2.5-pro": (0.0, 0.0),
+    "gpt-oss-20b": (0.0, 0.0),
+    "gpt-oss-120b": (0.0, 0.0),
+    "llama-3.3-70b": (0.0, 0.0),
+    "default": (0.0, 0.0),
+}
+
+
+def _price_for(model: str) -> tuple[float, float]:
+    model = (model or "").lower()
+    for name, price in _MODEL_PRICES.items():
+        if name != "default" and name in model:
+            return price
+    return _MODEL_PRICES["default"]
+
+
+def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
+    inp, out = _price_for(model)
+    return (input_tokens / 1000.0) * inp + (output_tokens / 1000.0) * out
+
+
+def _normalize_route(method: str, path: str) -> str:
+    """Collapse ids so counters stay bounded (``/api/sessions/{sid}``)."""
+    parts = [p for p in path.split("/") if p]
+    if len(parts) >= 3 and parts[0] == "api" and parts[1] == "sessions":
+        parts[2] = "{sid}"
+    if len(parts) >= 5 and parts[0] == "api" and parts[1] == "documents":
+        parts[2] = "{sid}"
+        parts[4] = "{doc_id}"
+    return f"{method.upper()} /" + "/".join(parts)
+
+
+def record_request(method: str, path: str, status: int, latency_ms: float) -> None:
+    global _REQUEST_TOTAL, _LATENCY_SUM, _LATENCY_MAX
+    key = _normalize_route(method, path)
+    with _LOCK:
+        _REQUEST_TOTAL += 1
+        _STATUS_COUNTS[str(status)] += 1
+        _ROUTE_COUNTS[key] += 1
+        _LATENCY_SUM += latency_ms
+        _LATENCY_MAX = max(_LATENCY_MAX, latency_ms)
+        _LATENCIES.append(latency_ms)
+
+
+def record_rate_limit(scope: str) -> None:
+    with _LOCK:
+        _RATE_LIMITED[scope] += 1
+
+
+def record_provider_call(
+    provider: str,
+    model: str = "",
+    *,
+    success: bool = True,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+) -> None:
+    key = provider or "unknown"
+    with _LOCK:
+        _PROVIDER_CALLS[key] += 1
+        if not success:
+            _PROVIDER_FAILURES[key] += 1
+        if input_tokens:
+            _INPUT_TOKENS[key] += int(input_tokens)
+        if output_tokens:
+            _OUTPUT_TOKENS[key] += int(output_tokens)
+        if input_tokens or output_tokens:
+            _COSTS[key] += estimate_cost(model, int(input_tokens), int(output_tokens))
+
+
+def record_fallback(reason: str) -> None:
+    key = (reason or "unknown")[:200]
+    with _LOCK:
+        _FALLBACKS[key] += 1
+
+
+def extract_usage(message) -> tuple[int, int]:
+    """Read token usage from a LangChain AIMessage (best effort)."""
+    usage = getattr(message, "usage_metadata", None) or {}
+    if usage:
+        return (
+            int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0),
+            int(usage.get("output_tokens") or usage.get("completion_tokens") or 0),
+        )
+    meta = getattr(message, "response_metadata", None) or {}
+    token_usage = meta.get("token_usage") or meta.get("usage") or {}
+    if token_usage:
+        return (
+            int(token_usage.get("prompt_tokens") or token_usage.get("input_tokens") or 0),
+            int(token_usage.get("completion_tokens") or token_usage.get("output_tokens") or 0),
+        )
+    return 0, 0
+
+
+def _percentile(values: list[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    index = min(len(values) - 1, max(0, math.ceil(pct * len(values)) - 1))
+    return sorted(values)[index]
+
+
+def snapshot() -> dict:
+    with _LOCK:
+        latencies = list(_LATENCIES)
+        latency_count = len(latencies)
+        return {
+            "uptime_s": round(time.time() - _STARTED_AT, 1),
+            "requests": {
+                "total": _REQUEST_TOTAL,
+                "by_status": dict(_STATUS_COUNTS),
+                "by_route": dict(_ROUTE_COUNTS),
+                "rate_limited": dict(_RATE_LIMITED),
+            },
+            "latency_ms": {
+                "count": latency_count,
+                "avg": round(_LATENCY_SUM / latency_count, 1) if latency_count else 0.0,
+                "p50": round(_percentile(latencies, 0.50), 1),
+                "p95": round(_percentile(latencies, 0.95), 1),
+                "max": round(_LATENCY_MAX, 1),
+            },
+            "providers": {
+                provider: {
+                    "calls": _PROVIDER_CALLS[provider],
+                    "failures": _PROVIDER_FAILURES[provider],
+                    "input_tokens": _INPUT_TOKENS[provider],
+                    "output_tokens": _OUTPUT_TOKENS[provider],
+                    "cost_usd": round(_COSTS[provider], 6),
+                }
+                for provider in sorted(
+                    set(_PROVIDER_CALLS)
+                    | set(_PROVIDER_FAILURES)
+                    | set(_INPUT_TOKENS)
+                    | set(_OUTPUT_TOKENS)
+                )
+            },
+            "fallbacks": {
+                "total": sum(_FALLBACKS.values()),
+                "by_reason": dict(_FALLBACKS),
+            },
+            "tokens": {
+                "input": sum(_INPUT_TOKENS.values()),
+                "output": sum(_OUTPUT_TOKENS.values()),
+            },
+            "cost_usd": round(sum(_COSTS.values()), 6),
+        }
+
+
+def reset() -> None:
+    """Test helper — clear every counter."""
+    global _REQUEST_TOTAL, _LATENCY_SUM, _LATENCY_MAX
+    with _LOCK:
+        _REQUEST_TOTAL = 0
+        _STATUS_COUNTS.clear()
+        _ROUTE_COUNTS.clear()
+        _RATE_LIMITED.clear()
+        _LATENCIES.clear()
+        _LATENCY_SUM = 0.0
+        _LATENCY_MAX = 0.0
+        _PROVIDER_CALLS.clear()
+        _PROVIDER_FAILURES.clear()
+        _INPUT_TOKENS.clear()
+        _OUTPUT_TOKENS.clear()
+        _COSTS.clear()
+        _FALLBACKS.clear()

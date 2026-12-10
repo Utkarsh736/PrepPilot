@@ -148,25 +148,70 @@ INTERVIEW_TYPES = ("hr", "technical", "coding", "culture_fit")
 
 
 def _parse_cors_origins(raw: str) -> list[str]:
-    """Comma-separated origins, or * for allow-all (dev default)."""
-    raw = (raw or "").strip()
-    if not raw or raw == "*":
-        return ["*"]
-    return [o.strip() for o in raw.split(",") if o.strip()]
+    """Comma-separated origins (``*`` is handled by :func:`cors_origins`)."""
+    return [o.strip() for o in (raw or "").split(",") if o.strip()]
 
 
 def cors_origins() -> list[str]:
-    return _parse_cors_origins(_env("CORS_ORIGINS", "*"))
+    """Allowed browser origins.
+
+    Development defaults to the local Next.js origins. Production must name
+    its origins explicitly and may never combine ``*`` with credentials.
+    """
+    raw = _env("CORS_ORIGINS")
+    origins = _parse_cors_origins(raw)
+    if settings.app_env == "production":
+        if not origins:
+            raise RuntimeError(
+                "CORS_ORIGINS must be set explicitly when APP_ENV=production"
+            )
+        if "*" in origins:
+            raise RuntimeError("CORS_ORIGINS may not contain '*' in production")
+        return origins
+    if not origins:
+        return ["http://localhost:3000", "http://127.0.0.1:3000"]
+    if "*" in origins:
+        return ["*"]
+    return origins
+
+
+def _int_env(key: str, default: int, minimum: int = 0) -> int:
+    try:
+        return max(minimum, int(_env(key) or default))
+    except ValueError:
+        return default
 
 
 def max_upload_bytes() -> int:
-    raw = _env("MAX_UPLOAD_BYTES")
-    if not raw:
-        return 8 * 1024 * 1024  # 8 MB default
-    try:
-        return max(1024, int(raw))
-    except ValueError:
-        return 8 * 1024 * 1024
+    return _int_env("MAX_UPLOAD_BYTES", 8 * 1024 * 1024, minimum=1024)
+
+
+def max_documents_per_session() -> int:
+    return _int_env("MAX_DOCUMENTS_PER_SESSION", 20, minimum=1)
+
+
+def max_session_upload_bytes() -> int:
+    return _int_env("MAX_SESSION_UPLOAD_BYTES", 32 * 1024 * 1024, minimum=1024)
+
+
+def guest_chat_limit() -> int:
+    """Free chat turns per session before a guest must supply their own key."""
+    return _int_env("GUEST_CHAT_LIMIT", 30, minimum=1)
+
+
+def trust_proxy() -> bool:
+    return _bool("TRUST_PROXY", False)
+
+
+def rate_limits() -> dict[str, int]:
+    """Requests per minute per client IP. Zero disables a bucket."""
+    return {
+        "global": _int_env("RATE_LIMIT_GLOBAL_PER_MIN", 240),
+        "chat": _int_env("RATE_LIMIT_CHAT_PER_MIN", 30),
+        "upload": _int_env("RATE_LIMIT_UPLOAD_PER_MIN", 10),
+        "session": _int_env("RATE_LIMIT_SESSION_PER_MIN", 10),
+        "window_seconds": 60,
+    }
 
 
 ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".markdown"}

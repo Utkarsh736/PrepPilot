@@ -169,6 +169,10 @@ def add_document(session: dict, doc_record: dict) -> None:
         _save(session)
 
 
+def total_upload_bytes(session: dict) -> int:
+    return sum(int(doc.get("size_bytes") or 0) for doc in session.get("documents", []))
+
+
 def remove_document(session: dict, doc_id: str) -> dict | None:
     with _lock:
         for i, doc in enumerate(session["documents"]):

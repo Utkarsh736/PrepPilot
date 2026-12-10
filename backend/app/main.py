@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
@@ -30,6 +29,8 @@ from app.config import (
     DOC_TYPES,
     INTERVIEW_TYPES,
     cors_origins,
+    max_documents_per_session,
+    max_session_upload_bytes,
     max_upload_bytes,
     settings,
 )
@@ -37,6 +38,7 @@ from app.llm import llm_info, resolve_provider_info
 from app.rag import sessions as sess
 from app.rag.parser import ParseError, parse_pasted_text, parse_upload
 from app.rag.store import VectorStore, embedding_info, prewarm_local_embeddings
+from app.security.ratelimit import RateLimitMiddleware
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("preppilot")
@@ -62,12 +64,17 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Prep Pilot Backend", version="0.3.0", lifespan=lifespan)
 
+_cors_origins = cors_origins()
+
+# Middleware order (outermost last): CORS → request context → rate limit.
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=cors_origins(),
-    allow_credentials=cors_origins() != ["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+    max_age=600,
 )
 
 
@@ -188,7 +195,10 @@ async def get_session(sid: str, request: Request):
 @app.delete("/api/sessions/{sid}")
 async def delete_session(sid: str, request: Request, response: Response):
     require_session(request, sid)
-    collection_deleted = VectorStore(sid).delete_collection()
+    try:
+        collection_deleted = VectorStore(sid).delete_collection()
+    except Exception:
+        collection_deleted = False
     ok = sess.delete_session(sid)
     response.delete_cookie(sess.SESSION_COOKIE, path="/")
     return {"deleted": ok, "collection_deleted": collection_deleted}
@@ -270,6 +280,21 @@ async def upload_text_document(req: TextDocumentRequest, request: Request):
 
 
 async def _ingest(session: dict, doc_type: str, filename: str, parsed, size_bytes: int) -> dict:
+    doc_limit = max_documents_per_session()
+    if len(session.get("documents", [])) >= doc_limit:
+        raise HTTPException(
+            413,
+            f"Document limit reached ({doc_limit} per session). Delete a document before uploading more.",
+        )
+    byte_limit = max_session_upload_bytes()
+    total_bytes = sess.total_upload_bytes(session)
+    if total_bytes + size_bytes > byte_limit:
+        raise HTTPException(
+            413,
+            f"Session storage limit reached ({total_bytes + size_bytes} bytes). "
+            f"Maximum is {byte_limit} bytes per session.",
+        )
+
     store = VectorStore(session["session_id"])
     t0 = time.time()
 
