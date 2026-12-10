@@ -21,6 +21,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -106,7 +107,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse(
         status_code=422,
         content={
-            "detail": exc.errors(),
+            "detail": jsonable_encoder(exc.errors()),
             "request_id": getattr(request.state, "request_id", ""),
         },
     )
@@ -479,9 +480,10 @@ async def delete_document(sid: str, doc_id: str, request: Request):
 async def chat(req: ChatRequest, request: Request):
     session = require_session(request, req.session_id)
     api_key = (req.api_key or "").strip()
+    resolution = resolve_provider_info(req.provider, api_key=api_key or None)
 
     allowed, _remaining = sess.consume_chat_quota(
-        session, guest_chat_limit(), byok=bool(api_key)
+        session, guest_chat_limit(), byok=resolution.byok
     )
     if not allowed:
         raise HTTPException(
@@ -498,14 +500,13 @@ async def chat(req: ChatRequest, request: Request):
     sess.update_interview(session, mode=mode)
 
     iv = session["interview"]
-    resolution = resolve_provider_info(req.provider, api_key=api_key or None)
     state = {
         "session_id": session["session_id"],
         "user_message": req.message.strip(),
         "history": sess.history_excerpt(session),
         "selected_mode": mode,
         "provider": resolution.provider,
-        "api_key": api_key,
+        "api_key": api_key if resolution.byok else "",
         "provider_requested": resolution.requested,
         "provider_used": resolution.provider,
         "fallback_used": resolution.fallback_used,
@@ -530,8 +531,8 @@ async def chat(req: ChatRequest, request: Request):
     provider_used = result.get("provider_used") or resolution.provider
     fallback_used = bool(result.get("fallback_used", resolution.fallback_used))
     fallback_reason = result.get("fallback_reason") or resolution.fallback_reason
-    used_info = llm_info(provider_used, api_key or None)
-    byok_used = bool(api_key)
+    used_info = llm_info(provider_used, (api_key or None) if resolution.byok else None)
+    byok_used = resolution.byok
     request.state.provider_used = provider_used
     request.state.fallback_used = fallback_used
     if fallback_used:

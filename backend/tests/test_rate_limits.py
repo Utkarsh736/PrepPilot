@@ -1,5 +1,6 @@
 """Rate limits and per-session upload quotas."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -81,3 +82,39 @@ def test_session_upload_byte_quota(monkeypatch):
             assert r.status_code == 413
         finally:
             sess.delete_session(sid)
+
+
+def test_rate_limited_responses_keep_cors_headers(monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_SESSION_PER_MIN", "1")
+    origin = "http://localhost:3000"
+    with TestClient(app) as client:
+        assert client.post("/api/sessions", headers={"Origin": origin}).status_code == 200
+        blocked = client.post("/api/sessions", headers={"Origin": origin})
+        assert blocked.status_code == 429
+        assert blocked.headers["access-control-allow-origin"] == origin
+        assert blocked.headers["access-control-allow-credentials"] == "true"
+
+
+def test_production_cors_requires_explicit_origins(monkeypatch):
+    from app.config import cors_origins, settings
+
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    with pytest.raises(RuntimeError):
+        cors_origins()
+
+    monkeypatch.setenv("CORS_ORIGINS", "*")
+    with pytest.raises(RuntimeError):
+        cors_origins()
+
+    monkeypatch.setenv("CORS_ORIGINS", "https://app.example.com")
+    assert cors_origins() == ["https://app.example.com"]
+
+
+def test_development_cors_defaults_to_localhost(monkeypatch):
+    from app.config import cors_origins, settings
+
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    assert "http://localhost:3000" in cors_origins()
+

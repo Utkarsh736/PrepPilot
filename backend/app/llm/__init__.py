@@ -39,9 +39,9 @@ class ProviderResolution:
 
 def _default_byok_provider() -> str:
     default = settings.default_provider
-    if default in settings.providers:
+    if default in settings.providers and default != "demo":
         return default
-    return next(iter(settings.providers))
+    return next(pid for pid in settings.providers if pid != "demo")
 
 
 def resolve_provider_info(

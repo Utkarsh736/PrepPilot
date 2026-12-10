@@ -2,6 +2,8 @@
 
 from fastapi.testclient import TestClient
 
+from app.agents import nodes
+from app.llm import dspy_config
 from app.main import app
 from app.rag import sessions as sess
 
@@ -12,11 +14,18 @@ def _create(client: TestClient) -> str:
     return r.json()["session_id"]
 
 
-def _chat(client: TestClient, sid: str, *, api_key: str | None = None):
+def _chat(
+    client: TestClient,
+    sid: str,
+    *,
+    api_key: str | None = None,
+    provider: str | None = None,
+):
     body = {"session_id": sid, "message": "Start an HR interview", "mode": "hr"}
     if api_key is not None:
         body["api_key"] = api_key
-        body["provider"] = "demo"
+    if provider is not None:
+        body["provider"] = provider
     return client.post("/api/chat", json=body)
 
 
@@ -37,13 +46,29 @@ def test_guest_chat_limit_is_enforced(monkeypatch):
             sess.delete_session(sid)
 
 
-def test_own_key_lifts_the_guest_limit(monkeypatch):
+def test_key_with_demo_provider_does_not_bypass_the_limit(monkeypatch):
     monkeypatch.setenv("GUEST_CHAT_LIMIT", "1")
     with TestClient(app) as client:
         sid = _create(client)
         try:
+            assert _chat(client, sid, api_key="not-really-used", provider="demo").status_code == 200
+            blocked = _chat(client, sid, api_key="not-really-used", provider="demo")
+            assert blocked.status_code == 429
+        finally:
+            sess.delete_session(sid)
+
+
+def test_own_key_lifts_the_guest_limit(monkeypatch):
+    monkeypatch.setenv("GUEST_CHAT_LIMIT", "1")
+    # A supplied key selects a real provider; keep the test offline by making
+    # the model and DSPy classifier unavailable so the graph uses fallbacks.
+    monkeypatch.setattr(nodes, "get_llm", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(dspy_config, "classify_intent", lambda *_args, **_kwargs: None)
+    with TestClient(app) as client:
+        sid = _create(client)
+        try:
             for _ in range(3):
-                r = _chat(client, sid, api_key="guest-supplied-key")
+                r = _chat(client, sid, api_key="guest-supplied-key", provider="groq")
                 assert r.status_code == 200
                 assert r.json()["byok_used"] is True
 
