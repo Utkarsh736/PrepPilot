@@ -116,15 +116,62 @@ All settings are environment variables (see `backend/.env.example`):
 | `LLM_TEMPERATURE` | `0.7` | Sampling temperature for chat models |
 | `RAG_TOP_K` | `8` | Chunks retrieved per knowledge base query |
 | `DATA_DIR` | `backend/data` | Session JSON + Chroma persistence directory |
-| `CORS_ORIGINS` | `*` | Comma-separated browser origins allowed to call the API |
+| `APP_ENV` | `development` | `production` requires explicit CORS and marks cookies `Secure` |
+| `LOG_FORMAT` | `text` | `json` emits structured request logs |
+| `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` only behind a known proxy |
+| `CORS_ORIGINS` | local dev origins | Comma-separated origins; never `*` in production |
 | `MAX_UPLOAD_BYTES` | `8388608` | Per-file upload limit |
+| `MAX_DOCUMENTS_PER_SESSION` | `20` | Documents allowed per session |
+| `MAX_SESSION_UPLOAD_BYTES` | `33554432` | Total uploaded bytes per session |
+| `GUEST_CHAT_LIMIT` | `30` | Free chat turns before a visitor must supply a key |
+| `RATE_LIMIT_*_PER_MIN` | see `.env.example` | Per-IP limits for global, chat, upload and session creation |
 | `EMBEDDING_PROVIDER` | `gemini` | `gemini` uses `text-embedding-004` when a key exists |
 | `EMBEDDING_PREWARM` | `auto` | `auto` warms when cached, `always` downloads at startup, `off` stays lazy |
-| `EMBEDDING_READY_REQUIRED` | `false` | Fail startup when the local embedding model is not ready |
+| `EMBEDDING_READY_REQUIRED` | `false` | Fail readiness/startup when the local embedding model is not ready |
 
 The local MiniLM model is baked into the Docker image and cached under
 `/app/.cache/chroma`, so uploads never pay the one-time download in production.
-Chat with no documents never loads the embedding model at all.
+Chat with no documents never loads the embedding model at all. Warmup is
+reported in `GET /api/health` and `GET /api/ready`.
+
+### Sessions, guest limits, and bring-your-own-key
+
+`POST /api/sessions` creates a session and sets an HttpOnly `pp_session` cookie
+(`SameSite=Lax`, `Secure` in production). Only a SHA-256 hash of the random
+token is written to the session JSON. Browser clients send the cookie
+automatically; scripts can use `Authorization: Bearer <token>` instead. Every
+session-owned endpoint (`/api/sessions/{sid}`, `/api/documents/*`, `/api/chat`)
+returns `401` for a missing/invalid token and `404` for an unknown session.
+
+Free guest sessions include `GUEST_CHAT_LIMIT` chat turns. Visitors can paste
+their own provider key in the sidebar; the key is forwarded with the chat
+request (never stored server-side) and removes the guest cap. Demo Mode remains
+the zero-key fallback, so the whole product still works with a dummy/no API key.
+
+### Abuse control and CORS
+
+Requests are token-bucket limited per client IP (global + chat/upload/session
+creation) and return `429` with `Retry-After` and `X-RateLimit-*` headers.
+Uploads also enforce per-session document count and total byte quotas. In
+development CORS defaults to `http://localhost:3000` and
+`http://127.0.0.1:3000`; production refuses to start unless `CORS_ORIGINS` is
+explicit and does not contain `*`. Credentials are enabled only for explicit
+origins.
+
+### Observability
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/health` | Cheap liveness check (status, default provider, embedding snapshot) |
+| `GET /api/ready` | Storage/Chroma/embedding readiness; `?deep=true` adds a live provider call |
+| `GET /api/metrics` | Request, latency, provider, token, cost and fallback counters |
+
+Every response carries `X-Request-ID` (supplied or generated) and error bodies
+include it. With `LOG_FORMAT=json`, requests log one JSON object per line with
+route, status, latency, session hash, provider and fallback fields. Prompt
+context is wrapped in explicit `<untrusted_*>` blocks and closing delimiters
+inside uploaded content are escaped, so documents cannot end a context block
+and inject instructions.
 
 ---
 
@@ -205,7 +252,9 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push:
 
 No secrets required for the default gate.
 
-### Productionization roadmap
+### Development status
 
-See the Milestone A–D plan (eval harness → packaging → observability → CI).
-Active work lives on `main`.
+Active development happens on `main`; pushes and pull requests there run the
+full CI gate (lint, typecheck, tests, eval smoke, and a production build).
+Packaging, observability, and hardening have landed — see the configuration and
+observability sections above for the current runtime surface.

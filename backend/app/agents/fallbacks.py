@@ -19,7 +19,8 @@ DEMO_NOTE = (
     "\n\n> ⚡ **Demo Mode** — no AI provider key detected, so this reply is "
     "template-based (question banks + real heuristic analysis of your text). "
     "Add a free `GOOGLE_API_KEY`, `GROQ_API_KEY` or `OPENROUTER_API_KEY` in "
-    "`backend/.env` to unlock full AI coaching."
+    "`backend/.env`, or paste your own key in the sidebar, to unlock full AI "
+    "coaching."
 )
 
 # ---------------------------------------------------------------------------

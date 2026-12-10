@@ -2,9 +2,11 @@
 # End-to-end smoke test for the Interview Copilot backend (demo mode)
 set -e
 BASE="http://127.0.0.1:8000/api"
+COOKIE_JAR=$(mktemp)
+trap 'rm -f "$COOKIE_JAR"' EXIT
 
 echo "=== 1. Create session ==="
-SESSION=$(curl -s -X POST $BASE/sessions | python3 -c "import sys,json; print(json.load(sys.stdin)['session_id'])")
+SESSION=$(curl -s -c "$COOKIE_JAR" -X POST $BASE/sessions | python3 -c "import sys,json; print(json.load(sys.stdin)['session_id'])")
 echo "session: $SESSION"
 
 echo ""
@@ -30,7 +32,7 @@ Data: Kafka, Redis, PostgreSQL, Elasticsearch
 
 EDUCATION
 B.S. Computer Science, UC Berkeley, 2018'
-curl -s -X POST $BASE/documents/text -H "Content-Type: application/json" -d "$(python3 -c "
+curl -s -b "$COOKIE_JAR" -X POST $BASE/documents/text -H "Content-Type: application/json" -d "$(python3 -c "
 import json,sys
 print(json.dumps({'session_id':'$SESSION','doc_type':'resume','name':'sarah-chen-resume.txt','text':'''$RESUME'''}))
 ")" | python3 -c "import sys,json; d=json.load(sys.stdin); print('resume:', d['document']['word_count'], 'words,', d['document']['chunk_count'], 'chunks | flags:', d['flags'])"
@@ -53,14 +55,14 @@ Requirements:
 Nice to have: payments domain experience, Terraform, service mesh
 
 Culture: ownership mindset, write things down, ship fast with high quality.'
-curl -s -X POST $BASE/documents/text -H "Content-Type: application/json" -d "$(python3 -c "
+curl -s -b "$COOKIE_JAR" -X POST $BASE/documents/text -H "Content-Type: application/json" -d "$(python3 -c "
 import json,sys
 print(json.dumps({'session_id':'$SESSION','doc_type':'job_description','name':'payments-jd.txt','text':'''$JD'''}))
 ")" | python3 -c "import sys,json; d=json.load(sys.stdin); print('jd:', d['document']['word_count'], 'words,', d['document']['chunk_count'], 'chunks | flags:', d['flags'])"
 
 echo ""
 echo "=== 4. Chat: start HR interview ==="
-curl -s -X POST $BASE/chat -H "Content-Type: application/json" -d "$(python3 -c "
+curl -s -b "$COOKIE_JAR" -X POST $BASE/chat -H "Content-Type: application/json" -d "$(python3 -c "
 import json
 print(json.dumps({'session_id':'$SESSION','message':'Help me prepare for my interview! Start an HR round.','mode':'auto'}))
 ")" | python3 -c "
@@ -75,7 +77,7 @@ print(d['response'][:400])
 
 echo ""
 echo "=== 5. Chat: answer the question ==="
-curl -s -X POST $BASE/chat -H "Content-Type: application/json" -d "$(python3 -c "
+curl -s -b "$COOKIE_JAR" -X POST $BASE/chat -H "Content-Type: application/json" -d "$(python3 -c "
 import json
 print(json.dumps({'session_id':'$SESSION','message':'I have been working in payments for the last 3 years at FinPay where I led the migration of our monolith to microservices on Kubernetes. The situation was that deployments took 3 days and releases were risky, so I was tasked with owning the migration of the payments platform. I designed the service boundaries, set up the CI/CD pipelines, and worked closely with 3 other engineers over 6 months. As a result deployment time dropped 85% from 3 days to 10 hours and incident count fell by half, which earned me the promotion to senior engineer.','mode':'hr'}))
 ")" | python3 -c "
@@ -91,7 +93,7 @@ print(d['response'][:300])
 
 echo ""
 echo "=== 6. Chat: tailor resume ==="
-curl -s -X POST $BASE/chat -H "Content-Type: application/json" -d "$(python3 -c "
+curl -s -b "$COOKIE_JAR" -X POST $BASE/chat -H "Content-Type: application/json" -d "$(python3 -c "
 import json
 print(json.dumps({'session_id':'$SESSION','message':'Now please tailor my resume for this job description','mode':'auto'}))
 ")" | python3 -c "
@@ -105,7 +107,7 @@ print(d['response'][:300])
 
 echo ""
 echo "=== 7. Chat: general question (no context needed) ==="
-curl -s -X POST $BASE/chat -H "Content-Type: application/json" -d "$(python3 -c "
+curl -s -b "$COOKIE_JAR" -X POST $BASE/chat -H "Content-Type: application/json" -d "$(python3 -c "
 import json
 print(json.dumps({'session_id':'$SESSION','message':'How do I negotiate salary after getting an offer?','mode':'auto'}))
 ")" | python3 -c "
@@ -118,7 +120,7 @@ print(d['response'][:200])
 
 echo ""
 echo "=== 8. Session state ==="
-curl -s $BASE/sessions/$SESSION | python3 -c "
+curl -s -b "$COOKIE_JAR" $BASE/sessions/$SESSION | python3 -c "
 import sys,json
 d=json.load(sys.stdin)
 print('messages:', len(d['messages']), '| docs:', len(d['documents']), '| flags:', d['flags'])
