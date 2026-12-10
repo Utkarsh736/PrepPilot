@@ -29,6 +29,7 @@ from app.config import (
     DOC_TYPES,
     INTERVIEW_TYPES,
     cors_origins,
+    guest_chat_limit,
     max_documents_per_session,
     max_session_upload_bytes,
     max_upload_bytes,
@@ -113,6 +114,8 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=12000)
     mode: str = "auto"
     provider: str | None = None
+    # Optional bring-your-own-key. Never stored or echoed back.
+    api_key: str | None = Field(default=None, max_length=512)
 
 
 class TextDocumentRequest(BaseModel):
@@ -204,6 +207,16 @@ async def delete_session(sid: str, request: Request, response: Response):
     return {"deleted": ok, "collection_deleted": collection_deleted}
 
 
+def _usage_view(s: dict) -> dict:
+    usage = sess.chat_usage(s)
+    limit = guest_chat_limit()
+    return {
+        **usage,
+        "guest_limit": limit,
+        "remaining": max(0, limit - usage["guest_requests"]),
+    }
+
+
 def _session_view(s: dict) -> dict:
     return {
         "session_id": s["session_id"],
@@ -211,6 +224,7 @@ def _session_view(s: dict) -> dict:
         "documents": s.get("documents", []),
         "interview": s.get("interview", {}),
         "flags": sess.context_flags(s),
+        "usage": _usage_view(s),
         "messages": [
             {
                 "id": m["id"],
@@ -350,18 +364,34 @@ async def delete_document(sid: str, doc_id: str, request: Request):
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request):
     session = require_session(request, req.session_id)
+    api_key = (req.api_key or "").strip()
+
+    allowed, _remaining = sess.consume_chat_quota(
+        session, guest_chat_limit(), byok=bool(api_key)
+    )
+    if not allowed:
+        raise HTTPException(
+            429,
+            "Free guest chat limit reached. Add your own provider API key in the "
+            "sidebar to keep chatting, or start a new session.",
+            headers={
+                "X-Guest-Limit": str(guest_chat_limit()),
+                "X-Guest-Limit-Remaining": "0",
+            },
+        )
 
     mode = req.mode if req.mode in ("auto", *INTERVIEW_TYPES) else "auto"
     sess.update_interview(session, mode=mode)
 
     iv = session["interview"]
-    resolution = resolve_provider_info(req.provider)
+    resolution = resolve_provider_info(req.provider, api_key=api_key or None)
     state = {
         "session_id": session["session_id"],
         "user_message": req.message.strip(),
         "history": sess.history_excerpt(session),
         "selected_mode": mode,
         "provider": resolution.provider,
+        "api_key": api_key,
         "provider_requested": resolution.requested,
         "provider_used": resolution.provider,
         "fallback_used": resolution.fallback_used,
@@ -386,7 +416,8 @@ async def chat(req: ChatRequest, request: Request):
     provider_used = result.get("provider_used") or resolution.provider
     fallback_used = bool(result.get("fallback_used", resolution.fallback_used))
     fallback_reason = result.get("fallback_reason") or resolution.fallback_reason
-    used_info = llm_info(provider_used)
+    used_info = llm_info(provider_used, api_key or None)
+    byok_used = bool(api_key)
 
     # ---- persist session updates ----
     sess.add_message(session, "user", req.message.strip())
@@ -399,9 +430,11 @@ async def chat(req: ChatRequest, request: Request):
         "model": used_info.model,
         "provider_requested": resolution.requested,
         "provider_used": provider_used,
+        "byok_used": byok_used,
         "fallback_used": fallback_used,
         "fallback_reason": fallback_reason,
         "evaluation": result.get("evaluation"),
+        "usage": _usage_view(session),
         "elapsed_s": round(elapsed, 2),
     }
     sess.add_message(session, "assistant", result.get("response", ""), meta)
@@ -428,8 +461,10 @@ async def chat(req: ChatRequest, request: Request):
         "model": used_info.model,
         "provider_requested": resolution.requested,
         "provider_used": provider_used,
+        "byok_used": byok_used,
         "fallback_used": fallback_used,
         "fallback_reason": fallback_reason,
         "flags": sess.context_flags(session),
+        "usage": _usage_view(session),
         "elapsed_s": round(elapsed, 2),
     }

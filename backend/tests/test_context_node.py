@@ -34,7 +34,7 @@ def test_context_node_runs_retrieval_when_documents_exist(monkeypatch):
             return []
 
     monkeypatch.setattr(nodes, "VectorStore", FakeStore)
-    monkeypatch.setattr(nodes, "get_llm", lambda _provider: None)
+    monkeypatch.setattr(nodes, "get_llm", lambda _provider, **_kwargs: None)
 
     out = nodes.context_node(
         {

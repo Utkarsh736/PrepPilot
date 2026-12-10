@@ -17,8 +17,7 @@ import time
 from app.agents import fallbacks, prompts
 from app.agents.state import ChatState
 from app.eval.heuristics import looks_like_resume_draft
-from app.llm import get_llm
-from app.llm import dspy_config
+from app.llm import dspy_config, get_llm
 from app.rag.store import VectorStore
 
 # ---------------------------------------------------------------------------
@@ -78,6 +77,11 @@ def _provider_update(
     }
 
 
+def _get_llm(state: ChatState):
+    """Build the request's model, honoring a client-supplied API key."""
+    return get_llm(state.get("provider"), api_key=state.get("api_key"))
+
+
 def _sources_from_chunks(chunks) -> list[dict]:
     out, seen = [], set()
     for c in chunks or []:
@@ -89,7 +93,7 @@ def _sources_from_chunks(chunks) -> list[dict]:
 
 def _extract_question(reply: str) -> str:
     """Pull the bolded question (or last interrogative sentence) from a coach reply."""
-    bolds = re.findall(r"\*\*(.+?)\*\*", reply, flags=re.S)
+    bolds = re.findall(r"\*\*(.+?)\*\*", reply, flags=re.DOTALL)
     for b in reversed(bolds):
         b = b.strip()
         if b.endswith("?") or len(b) > 25:
@@ -106,16 +110,16 @@ def _extract_question(reply: str) -> str:
 
 _INTERVIEW_KW = re.compile(
     r"\b(interview|mock|practice|rehearse|roleplay|role-play|round|"
-    r"quiz me|test me|ask me|grill me|prepare)\b", re.I)
+    r"quiz me|test me|ask me|grill me|prepare)\b", re.IGNORECASE)
 _TYPE_KW = {
-    "hr": re.compile(r"\b(hr|behavioral|behavioural|screen(?:ing)?)\b", re.I),
-    "technical": re.compile(r"\b(technical|system design|tech round)\b", re.I),
-    "coding": re.compile(r"\b(coding|dsa|algorithm|algorithms|leetcode|data structure)\b", re.I),
-    "culture_fit": re.compile(r"\b(culture|fit|values|team fit)\b", re.I),
+    "hr": re.compile(r"\b(hr|behavioral|behavioural|screen(?:ing)?)\b", re.IGNORECASE),
+    "technical": re.compile(r"\b(technical|system design|tech round)\b", re.IGNORECASE),
+    "coding": re.compile(r"\b(coding|dsa|algorithm|algorithms|leetcode|data structure)\b", re.IGNORECASE),
+    "culture_fit": re.compile(r"\b(culture|fit|values|team fit)\b", re.IGNORECASE),
 }
-_RESUME_TAILOR_KW = re.compile(r"\b(tailor|optimi[sz]e|build|write|rewrite|craft|update|make|improve|create)\b.*\b(resume|cv)\b|\b(resume|cv)\b.*\b(tailor|optimi[sz]e|build|write|rewrite|craft|update|make|improve|create)\b", re.I | re.S)
-_CRITIQUE_KW = re.compile(r"\b(review|score|rate|critique|feedbac|check|assess|evaluate)\b.*\b(resume|cv|draft)\b", re.I)
-_COMMAND_STARTERS = re.compile(r"^\s*(hey|hi|hello|start|begin|let'?s|can you|could you|please|help|what|how|why|who|when|where|do you|are you|i want|show|give me|explain|tell me about)\b", re.I)
+_RESUME_TAILOR_KW = re.compile(r"\b(tailor|optimi[sz]e|build|write|rewrite|craft|update|make|improve|create)\b.*\b(resume|cv)\b|\b(resume|cv)\b.*\b(tailor|optimi[sz]e|build|write|rewrite|craft|update|make|improve|create)\b", re.IGNORECASE | re.DOTALL)
+_CRITIQUE_KW = re.compile(r"\b(review|score|rate|critique|feedbac|check|assess|evaluate)\b.*\b(resume|cv|draft)\b", re.IGNORECASE)
+_COMMAND_STARTERS = re.compile(r"^\s*(hey|hi|hello|start|begin|let'?s|can you|could you|please|help|what|how|why|who|when|where|do you|are you|i want|show|give me|explain|tell me about)\b", re.IGNORECASE)
 
 
 def _heuristic_router(state: ChatState) -> dict:
@@ -178,6 +182,7 @@ def router_node(state: ChatState) -> dict:
             excerpt,
             state.get("selected_mode", "auto"),
             state.get("pending_question", ""),
+            api_key=state.get("api_key"),
         )
         if result:
             method = "dspy"
@@ -246,7 +251,7 @@ def context_node(state: ChatState) -> dict:
     query = state.get("user_message", "") or state.get("pending_question", "") or "candidate background"
 
     store = VectorStore(sid)
-    llm = get_llm(state.get("provider"))
+    llm = _get_llm(state)
 
     profile_chunks, jd_chunks = [], []
     if intent in ("interview", "general", "resume", "critique"):
@@ -305,7 +310,7 @@ def interview_node(state: ChatState) -> dict:
 
     update: dict = {"new_interview_type": itype, "turn_increment": 1}
     evaluation = None
-    llm = get_llm(state.get("provider"))
+    llm = _get_llm(state)
     llm_used = False
     llm_error = ""
 
@@ -313,7 +318,13 @@ def interview_node(state: ChatState) -> dict:
     if is_answer and pending:
         if state.get("provider") != "demo":
             role_ctx = (state.get("profile_summary", "") or "") + "\n" + (state.get("jd_summary", "") or "")
-            evaluation = dspy_config.score_answer_dspy(state["provider"], pending, user_message, role_ctx)
+            evaluation = dspy_config.score_answer_dspy(
+                state["provider"],
+                pending,
+                user_message,
+                role_ctx,
+                api_key=state.get("api_key"),
+            )
         if evaluation is None:
             evaluation = fallbacks.demo_interview_reply(
                 itype, True, pending, asked, user_message,
@@ -393,7 +404,7 @@ def interview_node(state: ChatState) -> dict:
 
 def resume_node(state: ChatState) -> dict:
     t0 = time.time()
-    llm = get_llm(state.get("provider"))
+    llm = _get_llm(state)
     reply = None
     llm_used = False
     llm_error = ""
@@ -449,11 +460,11 @@ def resume_node(state: ChatState) -> dict:
 def _parse_json_block(text: str) -> dict | None:
     text = text.strip()
     if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S)
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL)
     try:
         return json.loads(text)
     except Exception:
-        m = re.search(r"\{.*\}", text, flags=re.S)
+        m = re.search(r"\{.*\}", text, flags=re.DOTALL)
         if m:
             try:
                 return json.loads(m.group(0))
@@ -465,7 +476,7 @@ def _parse_json_block(text: str) -> dict | None:
 def critique_node(state: ChatState) -> dict:
     t0 = time.time()
     draft = state.get("user_message", "")
-    llm = get_llm(state.get("provider"))
+    llm = _get_llm(state)
     evaluation = None
     reply = None
     llm_used = False
@@ -547,7 +558,7 @@ def critique_node(state: ChatState) -> dict:
 
 def general_node(state: ChatState) -> dict:
     t0 = time.time()
-    llm = get_llm(state.get("provider"))
+    llm = _get_llm(state)
     reply = None
     llm_used = False
     llm_error = ""

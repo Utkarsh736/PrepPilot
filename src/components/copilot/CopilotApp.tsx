@@ -18,6 +18,7 @@ import type {
   HealthInfo,
   ModelOption,
   Mode,
+  UsageInfo,
 } from "@/lib/types";
 import { ChatArea } from "./ChatArea";
 import { Sidebar } from "./Sidebar";
@@ -25,6 +26,7 @@ import { Sidebar } from "./Sidebar";
 const LS_SESSION = "pp_session_id";
 const LS_MODE = "pp_mode";
 const LS_PROVIDER = "pp_provider";
+const LS_API_KEY = "pp_api_key";
 
 export function CopilotApp({ onExit }: { onExit: () => void }) {
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -35,6 +37,8 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
   const [provider, setProvider] = useState<string>("demo");
   const [models, setModels] = useState<ModelOption[]>([]);
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [apiKey, setApiKey] = useState("");
+  const [usage, setUsage] = useState<UsageInfo | null>(null);
   const [thinking, setThinking] = useState(false);
   const [online, setOnline] = useState(true);
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -45,6 +49,7 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
+    setApiKey(sessionStorage.getItem(LS_API_KEY) ?? "");
     (async () => {
       try {
         const [h, m] = await Promise.all([getHealth(), getModels()]);
@@ -91,11 +96,13 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
     documents: DocRecord[];
     flags: ContextFlags;
     interview: { mode?: Mode };
+    usage?: UsageInfo;
   }) {
     setSessionId(view.session_id);
     setMessages(view.messages ?? []);
     setDocuments(view.documents ?? []);
     setFlags(view.flags ?? null);
+    setUsage(view.usage ?? null);
     if (view.interview?.mode) setMode(view.interview.mode);
   }
 
@@ -108,6 +115,12 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
   const handleProviderChange = (p: string) => {
     setProvider(p);
     localStorage.setItem(LS_PROVIDER, p);
+  };
+
+  const handleApiKeyChange = (key: string) => {
+    setApiKey(key);
+    if (key.trim()) sessionStorage.setItem(LS_API_KEY, key);
+    else sessionStorage.removeItem(LS_API_KEY);
   };
 
   const handleNewChat = async () => {
@@ -136,7 +149,7 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
         let activeSessionId = sessionId;
         let res: Awaited<ReturnType<typeof sendChat>>;
         try {
-          res = await sendChat(activeSessionId, text, mode, provider);
+          res = await sendChat(activeSessionId, text, mode, provider, apiKey);
         } catch (error) {
           // The cookie may have expired or the session may have been cleared.
           // Recover once with a fresh session, then retry the same message.
@@ -147,7 +160,7 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
           setSessionId(view.session_id);
           setDocuments(view.documents ?? []);
           setFlags(view.flags ?? null);
-          res = await sendChat(activeSessionId, text, mode, provider);
+          res = await sendChat(activeSessionId, text, mode, provider, apiKey);
         }
         const assistantMsg: ChatMessage = {
           id: `new-${Date.now()}`,
@@ -171,6 +184,7 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
         };
         setMessages((prev) => [...prev, assistantMsg]);
         setFlags(res.flags);
+        if (res.usage) setUsage(res.usage);
         setOnline(true);
       } catch (e) {
         setMessages((prev) => [
@@ -186,11 +200,12 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
         setThinking(false);
       }
     },
-    [sessionId, thinking, mode, provider]
+    [sessionId, thinking, mode, provider, apiKey]
   );
 
   const demoBanner =
     !bannerDismissed && health && !health.any_key_configured && online;
+  const guestWarning = usage && usage.remaining <= 5 && !apiKey.trim();
 
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">
@@ -203,6 +218,8 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
           provider={provider}
           models={models}
           onProviderChange={handleProviderChange}
+          apiKey={apiKey}
+          onApiKeyChange={handleApiKeyChange}
           documents={documents}
           flags={flags}
           onUploaded={(doc, f) => {
@@ -237,6 +254,8 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
               provider={provider}
               models={models}
               onProviderChange={handleProviderChange}
+              apiKey={apiKey}
+              onApiKeyChange={handleApiKeyChange}
               documents={documents}
               flags={flags}
               onUploaded={(doc, f) => {
@@ -296,6 +315,20 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
             {models.find((m) => m.id === provider)?.model ?? provider}
           </span>
         </header>
+
+        {/* guest quota banner */}
+        {guestWarning && (
+          <div className="flex items-start gap-2.5 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs leading-relaxed text-amber-900">
+            <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <p className="min-w-0 flex-1">
+              <span className="font-semibold">
+                {usage?.remaining} free guest {usage?.remaining === 1 ? "turn" : "turns"} left
+              </span>{" "}
+              — paste your own provider API key in the sidebar to remove the
+              limit, or start a new session.
+            </p>
+          </div>
+        )}
 
         {/* demo banner */}
         {demoBanner && (

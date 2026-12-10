@@ -9,8 +9,8 @@ caller falls back to deterministic heuristics — the app never breaks.
 
 from __future__ import annotations
 
+import hashlib
 import threading
-from typing import Optional
 
 from app.config import settings
 
@@ -18,7 +18,7 @@ _lock = threading.Lock()
 _lms: dict[str, object] = {}
 
 try:
-    import dspy  # noqa: F401
+    import dspy
 
     DSPY_AVAILABLE = True
 except Exception:  # pragma: no cover
@@ -75,40 +75,42 @@ if DSPY_AVAILABLE:
 # ---------------------------------------------------------------------------
 
 
-def get_dspy_lm(provider: str):
+def get_dspy_lm(provider: str, api_key: str | None = None):
     """Return a cached DSPy LM for the provider, or None if unavailable."""
     if not DSPY_AVAILABLE:
         return None
     from app.llm import resolve_provider
 
-    pid = resolve_provider(provider)
+    key = (api_key or "").strip()
+    pid = resolve_provider(provider, key or None)
     if pid == "demo":
         return None
+    cache_key = pid if not key else f"{pid}:{hashlib.sha256(key.encode()).hexdigest()[:16]}"
 
     with _lock:
-        if pid in _lms:
-            return _lms[pid]
+        if cache_key in _lms:
+            return _lms[cache_key]
 
         lm = None
         try:
             if pid == "gemini":
                 lm = dspy.LM(
                     f"gemini/{settings.providers['gemini'].model}",
-                    api_key=settings.google_key,
+                    api_key=key or settings.google_key,
                     temperature=settings.temperature,
                     max_tokens=4096,
                 )
             elif pid == "groq":
                 lm = dspy.LM(
                     f"groq/{settings.providers['groq'].model}",
-                    api_key=settings.groq_key,
+                    api_key=key or settings.groq_key,
                     temperature=settings.temperature,
                     max_tokens=4096,
                 )
             elif pid == "openrouter":
                 lm = dspy.LM(
                     f"openrouter/{settings.providers['openrouter'].model}",
-                    api_key=settings.openrouter_key,
+                    api_key=key or settings.openrouter_key,
                     temperature=settings.temperature,
                     max_tokens=4096,
                 )
@@ -116,7 +118,7 @@ def get_dspy_lm(provider: str):
             lm = None
 
         if lm is not None:
-            _lms[pid] = lm
+            _lms[cache_key] = lm
         return lm
 
 
@@ -126,9 +128,10 @@ def classify_intent(
     conversation_excerpt: str,
     active_mode: str,
     last_question: str,
-) -> Optional[dict]:
+    api_key: str | None = None,
+) -> dict | None:
     """DSPy intent classification. Returns dict or None (=> use heuristics)."""
-    lm = get_dspy_lm(provider)
+    lm = get_dspy_lm(provider, api_key)
     if lm is None:
         return None
     try:
@@ -163,9 +166,10 @@ def score_answer_dspy(
     question: str,
     answer: str,
     role_context: str,
-) -> Optional[dict]:
+    api_key: str | None = None,
+) -> dict | None:
     """DSPy structured scoring of an interview answer. None => heuristics."""
-    lm = get_dspy_lm(provider)
+    lm = get_dspy_lm(provider, api_key)
     if lm is None:
         return None
     try:

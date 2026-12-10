@@ -69,6 +69,7 @@ def new_session() -> tuple[dict, str]:
             "scores": [],              # list of evaluation dicts
         },
         "totals": {"messages": 0, "documents": 0},
+        "usage": {"chat_requests": 0, "guest_requests": 0, "byok_requests": 0},
     }
     _save(session)
     return session, token
@@ -96,6 +97,7 @@ def load_session(session_id: str) -> dict | None:
         data["interview"].setdefault("scores", [])
         data.setdefault("documents", [])
         data.setdefault("messages", [])
+        chat_usage(data)
         return data
     except Exception:
         return None
@@ -171,6 +173,34 @@ def add_document(session: dict, doc_record: dict) -> None:
 
 def total_upload_bytes(session: dict) -> int:
     return sum(int(doc.get("size_bytes") or 0) for doc in session.get("documents", []))
+
+
+def chat_usage(session: dict) -> dict:
+    usage = session.setdefault("usage", {})
+    usage.setdefault("chat_requests", 0)
+    usage.setdefault("guest_requests", 0)
+    usage.setdefault("byok_requests", 0)
+    return usage
+
+
+def consume_chat_quota(session: dict, limit: int, byok: bool = False) -> tuple[bool, int]:
+    """Count a chat turn and enforce the free guest allowance.
+
+    A caller that supplies their own provider key is never capped. The check
+    and increment happen under the session lock so parallel tabs cannot race
+    past the limit.
+    """
+    with _lock:
+        usage = chat_usage(session)
+        if byok:
+            usage["byok_requests"] += 1
+        else:
+            if usage["guest_requests"] >= limit:
+                return False, 0
+            usage["guest_requests"] += 1
+        usage["chat_requests"] += 1
+        _save(session)
+        return True, max(0, limit - usage["guest_requests"])
 
 
 def remove_document(session: dict, doc_id: str) -> dict | None:

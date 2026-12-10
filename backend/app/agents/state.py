@@ -19,6 +19,7 @@ class ChatState(TypedDict, total=False):
     history: list[dict]              # [{"role","content"}]
     selected_mode: str               # auto | hr | technical | coding | culture_fit
     provider: str                    # gemini | groq | openrouter | demo
+    api_key: str                     # optional bring-your-own provider key
     provider_requested: str          # what the client asked for ("auto" if unspecified)
     provider_used: str               # what actually produced the answer
     fallback_used: bool

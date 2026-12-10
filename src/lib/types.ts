@@ -83,6 +83,14 @@ export interface ContextFlags {
   doc_count: number;
 }
 
+export interface UsageInfo {
+  chat_requests: number;
+  guest_requests: number;
+  byok_requests: number;
+  guest_limit: number;
+  remaining: number;
+}
+
 export interface SessionView {
   session_id: string;
   created_at: number;
@@ -96,6 +104,7 @@ export interface SessionView {
     scores: Evaluation[];
   };
   flags: ContextFlags;
+  usage?: UsageInfo;
   messages: ChatMessage[];
 }
 
@@ -126,9 +135,11 @@ export interface ChatResponse {
   model: string;
   provider_requested: string;
   provider_used: string;
+  byok_used?: boolean;
   fallback_used: boolean;
   fallback_reason: string;
   flags: ContextFlags;
+  usage?: UsageInfo;
   elapsed_s: number;
 }
 

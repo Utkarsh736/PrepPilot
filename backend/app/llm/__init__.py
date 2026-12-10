@@ -34,23 +34,36 @@ class ProviderResolution:
     provider: str
     fallback_used: bool = False
     fallback_reason: str = ""
+    byok: bool = False
 
 
-def resolve_provider_info(requested: str | None) -> ProviderResolution:
+def _default_byok_provider() -> str:
+    default = settings.default_provider
+    if default in settings.providers:
+        return default
+    return next(iter(settings.providers))
+
+
+def resolve_provider_info(
+    requested: str | None,
+    api_key: str | None = None,
+) -> ProviderResolution:
     """Map a requested provider to one that is usable, with fallback details.
 
     Demo Mode is an explicit user choice: it always wins, even when API keys
-    happen to be configured in the environment.
+    happen to be configured in the environment. A client-supplied key makes
+    any known provider usable even when the server has no key for it.
     """
     req = (requested or "").strip().lower()
+    key = (api_key or "").strip()
 
     if req == "demo":
         return ProviderResolution("demo", "demo")
 
     if req and req != "auto":
         info = settings.providers.get(req)
-        active = settings.active_provider
         if info is None:
+            active = settings.active_provider
             return ProviderResolution(
                 req,
                 active,
@@ -59,8 +72,9 @@ def resolve_provider_info(requested: str | None) -> ProviderResolution:
                     f"unknown provider '{req}'; using {active}" if active != req else ""
                 ),
             )
-        if info.available:
-            return ProviderResolution(req, req)
+        if info.available or key:
+            return ProviderResolution(req, req, byok=bool(key))
+        active = settings.active_provider
         return ProviderResolution(
             req,
             active,
@@ -70,20 +84,31 @@ def resolve_provider_info(requested: str | None) -> ProviderResolution:
             ),
         )
 
+    if key:
+        provider = _default_byok_provider()
+        return ProviderResolution(req or "auto", provider, byok=True)
+
     return ProviderResolution(req or "auto", settings.active_provider)
 
 
-def resolve_provider(requested: str | None) -> str:
+def resolve_provider(requested: str | None, api_key: str | None = None) -> str:
     """Map a requested provider to one that is actually usable."""
-    return resolve_provider_info(requested).provider
+    return resolve_provider_info(requested, api_key).provider
 
 
-def get_llm(provider: str | None = None, temperature: float | None = None):
+def get_llm(
+    provider: str | None = None,
+    temperature: float | None = None,
+    api_key: str | None = None,
+):
     """Return a LangChain chat model for the provider, or ``None`` in demo mode.
 
-    Raises nothing — callers check for ``None`` and branch to demo fallbacks.
+    ``api_key`` is an optional bring-your-own-key override. It is never
+    persisted or logged. Raises nothing — callers check for ``None`` and
+    branch to demo fallbacks.
     """
-    pid = resolve_provider(provider)
+    key = (api_key or "").strip()
+    pid = resolve_provider(provider, key or None)
     temp = settings.temperature if temperature is None else temperature
 
     if pid == "demo":
@@ -96,7 +121,7 @@ def get_llm(provider: str | None = None, temperature: float | None = None):
 
             return ChatGoogleGenerativeAI(
                 model=info.model,
-                google_api_key=settings.google_key,
+                google_api_key=key or settings.google_key,
                 temperature=temp,
                 max_output_tokens=4096,
                 timeout=90,
@@ -106,7 +131,7 @@ def get_llm(provider: str | None = None, temperature: float | None = None):
 
             return ChatGroq(
                 model=info.model,
-                api_key=settings.groq_key,
+                api_key=key or settings.groq_key,
                 temperature=temp,
                 timeout=90,
             )
@@ -115,7 +140,7 @@ def get_llm(provider: str | None = None, temperature: float | None = None):
 
             return ChatOpenAI(
                 model=info.model,
-                api_key=settings.openrouter_key,
+                api_key=key or settings.openrouter_key,
                 base_url="https://openrouter.ai/api/v1",
                 temperature=temp,
                 max_tokens=4096,
@@ -131,9 +156,9 @@ def _llm_cache_key(provider: str, temperature: float) -> tuple:
     return (provider, temperature)
 
 
-def llm_info(provider: str | None) -> LLMInfo:
+def llm_info(provider: str | None, api_key: str | None = None) -> LLMInfo:
     """Metadata about the LLM that will serve this request (for the UI)."""
-    pid = resolve_provider(provider)
+    pid = resolve_provider(provider, api_key)
     if pid == "demo":
         return LLMInfo("demo", "demo-coach (no API key)", demo=True)
     return LLMInfo(pid, settings.providers[pid].model, demo=False)

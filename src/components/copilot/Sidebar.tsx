@@ -6,6 +6,7 @@ import {
   Code2,
   HeartHandshake,
   Info,
+  KeyRound,
   Plus,
   Route,
   Users,
@@ -39,6 +40,8 @@ interface Props {
   provider: string;
   models: ModelOption[];
   onProviderChange: (p: string) => void;
+  apiKey: string;
+  onApiKeyChange: (key: string) => void;
   documents: DocRecord[];
   flags: ContextFlags | null;
   onUploaded: (doc: DocRecord, flags: ContextFlags) => void;
@@ -56,6 +59,8 @@ export function Sidebar(props: Props) {
     provider,
     models,
     onProviderChange,
+    apiKey,
+    onApiKeyChange,
     documents,
     flags,
     onUploaded,
@@ -64,6 +69,7 @@ export function Sidebar(props: Props) {
     onExit,
     online,
   } = props;
+  const hasOwnKey = apiKey.trim().length > 0;
 
   return (
     <aside className="flex h-full w-full flex-col border-r border-border bg-sidebar text-sidebar-foreground">
@@ -157,12 +163,18 @@ export function Sidebar(props: Props) {
             </SelectTrigger>
             <SelectContent>
               {models.map((m) => (
-                <SelectItem key={m.id} value={m.id} disabled={!m.available}>
+                <SelectItem
+                  key={m.id}
+                  value={m.id}
+                  disabled={!m.available && !hasOwnKey && m.id !== "demo"}
+                >
                   <div className="flex flex-col items-start">
                     <span className={m.available ? "text-foreground" : "text-muted-foreground"}>
                       {m.label}{" "}
                       {!m.available && (
-                        <span className="text-[10px]">({m.env_key} missing)</span>
+                        <span className="text-[10px]">
+                          ({hasOwnKey ? "use your key" : `${m.env_key} missing`})
+                        </span>
                       )}
                     </span>
                     <span className="text-[10px] text-muted-foreground">{m.model}</span>
@@ -178,6 +190,27 @@ export function Sidebar(props: Props) {
               backend/.env for full AI.
             </p>
           )}
+        </section>
+
+        {/* bring your own key */}
+        <section aria-label="Your API key">
+          <h3 className="pp-label mb-2 flex items-center gap-1.5">
+            <KeyRound className="h-3 w-3" /> Your API key
+          </h3>
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(e) => onApiKeyChange(e.target.value)}
+            placeholder="Optional — lifts guest limits"
+            autoComplete="off"
+            spellCheck={false}
+            className="w-full rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground outline-none placeholder:font-sans placeholder:text-muted-foreground focus:border-primary/50"
+          />
+          <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+            Guest sessions include limited free turns. A key for the selected
+            provider removes the limit and is only sent with your chat requests
+            — it is never stored on the server.
+          </p>
         </section>
 
         {/* documents */}

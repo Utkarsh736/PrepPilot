@@ -126,7 +126,8 @@ export function sendChat(
   sessionId: string,
   message: string,
   mode: string,
-  provider?: string
+  provider?: string,
+  apiKey?: string
 ) {
   return jsonFetch<import("./types").ChatResponse>("api/chat", {
     method: "POST",
@@ -135,6 +136,7 @@ export function sendChat(
       message,
       mode,
       ...(provider && provider !== "auto" ? { provider } : {}),
+      ...(apiKey ? { api_key: apiKey } : {}),
     }),
   });
 }
