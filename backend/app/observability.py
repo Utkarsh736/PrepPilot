@@ -23,6 +23,7 @@ from collections import Counter, deque
 from datetime import UTC, datetime
 
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
 
 from app.config import settings
 
@@ -74,9 +75,10 @@ def _normalize_route(method: str, path: str) -> str:
     parts = [p for p in path.split("/") if p]
     if len(parts) >= 3 and parts[0] == "api" and parts[1] == "sessions":
         parts[2] = "{sid}"
-    if len(parts) >= 5 and parts[0] == "api" and parts[1] == "documents":
+    if len(parts) >= 3 and parts[0] == "api" and parts[1] == "documents":
         parts[2] = "{sid}"
-        parts[4] = "{doc_id}"
+        if len(parts) >= 4:
+            parts[3] = "{doc_id}"
     return f"{method.upper()} /" + "/".join(parts)
 
 
@@ -304,7 +306,14 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
                         "session_hash": _session_hash(request),
                     },
                 )
-                raise
+                return JSONResponse(
+                    status_code=500,
+                    content={
+                        "detail": "Internal server error",
+                        "request_id": request_id,
+                    },
+                    headers={"X-Request-ID": request_id},
+                )
 
             latency = (time.perf_counter() - started) * 1000
             record_request(request.method, request.url.path, response.status_code, latency)

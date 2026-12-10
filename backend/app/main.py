@@ -42,7 +42,12 @@ from app.llm import get_llm, llm_info, resolve_provider_info
 from app.observability import RequestContextMiddleware
 from app.rag import sessions as sess
 from app.rag.parser import ParseError, parse_pasted_text, parse_upload
-from app.rag.store import VectorStore, embedding_info, prewarm_local_embeddings
+from app.rag.store import (
+    VectorStore,
+    embedding_info,
+    embedding_status_info,
+    prewarm_local_embeddings,
+)
 from app.security.ratelimit import RateLimitMiddleware
 
 observability.configure_logging()
@@ -164,7 +169,7 @@ async def health():
         "status": "ok",
         "default_provider": settings.active_provider,
         "any_key_configured": settings.any_key_configured,
-        "embedding": embedding_info(),
+        "embedding": embedding_status_info(),
         "doc_types": list(DOC_TYPES),
         "interview_types": list(INTERVIEW_TYPES),
     }

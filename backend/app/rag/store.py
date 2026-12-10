@@ -141,6 +141,18 @@ def embedding_info() -> dict:
     }
 
 
+def embedding_status_info() -> dict:
+    """Cheap health snapshot — never initializes the embedding backend."""
+    kind = _embedding_kind or settings.embedding_provider
+    return {
+        "provider": _embedding_name or f"{settings.embedding_provider} (not loaded)",
+        "kind": kind,
+        "status": _embedding_status,
+        "cache_present": _local_model_cache_present() if kind == "local" else True,
+        "error": _embedding_error,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Keyword extraction (used for demo-mode grounding & UI chips)
 # ---------------------------------------------------------------------------
