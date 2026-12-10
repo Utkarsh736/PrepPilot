@@ -85,6 +85,7 @@ class Settings:
     temperature: float
     rag_top_k: int
     data_dir: Path
+    app_env: str
     embedding_provider: str
     embedding_prewarm: str
     embedding_ready_required: bool
@@ -131,6 +132,7 @@ settings = Settings(
     temperature=float(_env("LLM_TEMPERATURE", "0.7")),
     rag_top_k=int(_env("RAG_TOP_K", "8")),
     data_dir=Path(_env("DATA_DIR", str(BACKEND_DIR / "data"))).resolve(),
+    app_env=_env("APP_ENV", "development").lower(),
     embedding_provider=_env("EMBEDDING_PROVIDER", "gemini").lower(),
     embedding_prewarm=_env("EMBEDDING_PREWARM", "auto").lower(),
     embedding_ready_required=_bool("EMBEDDING_READY_REQUIRED", False),

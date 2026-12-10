@@ -250,6 +250,15 @@ class VectorStore:
         )
 
     # ------------------------------------------------------------------
+    def delete_collection(self) -> bool:
+        """Drop the whole session collection (session deletion)."""
+        try:
+            self.db.delete_collection()
+            return True
+        except Exception:
+            return False
+
+    # ------------------------------------------------------------------
     def delete_document(self, doc_id: str) -> int:
         """Remove all chunks of a document. Returns removed chunk count."""
         try:

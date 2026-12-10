@@ -21,7 +21,7 @@ import time
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -65,10 +65,35 @@ app = FastAPI(title="Prep Pilot Backend", version="0.3.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins(),
-    allow_credentials=False,
+    allow_credentials=cors_origins() != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# =====================================================================
+# Session authentication
+# =====================================================================
+
+
+def _request_token(request: Request) -> str:
+    """Bearer header wins, then the HttpOnly session cookie."""
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        token = header[7:].strip()
+        if token:
+            return token
+    return request.cookies.get(sess.SESSION_COOKIE, "")
+
+
+def require_session(request: Request, session_id: str) -> dict:
+    """Load a session only when the caller proves ownership of it."""
+    session = sess.load_session(session_id)
+    if session is None:
+        raise HTTPException(404, "Session not found")
+    if not sess.verify_token(session, _request_token(request)):
+        raise HTTPException(401, "Session token missing or invalid")
+    return session
 
 
 # =====================================================================
@@ -140,23 +165,33 @@ async def models():
 
 
 @app.post("/api/sessions")
-async def create_session():
-    s = sess.new_session()
+async def create_session(response: Response):
+    s, token = sess.new_session()
+    response.set_cookie(
+        key=sess.SESSION_COOKIE,
+        value=token,
+        max_age=30 * 24 * 3600,
+        httponly=True,
+        samesite="lax",
+        secure=settings.app_env == "production",
+        path="/",
+    )
     return _session_view(s)
 
 
 @app.get("/api/sessions/{sid}")
-async def get_session(sid: str):
-    s = sess.load_session(sid)
-    if s is None:
-        raise HTTPException(404, "Session not found")
+async def get_session(sid: str, request: Request):
+    s = require_session(request, sid)
     return _session_view(s)
 
 
 @app.delete("/api/sessions/{sid}")
-async def delete_session(sid: str):
+async def delete_session(sid: str, request: Request, response: Response):
+    require_session(request, sid)
+    collection_deleted = VectorStore(sid).delete_collection()
     ok = sess.delete_session(sid)
-    return {"deleted": ok}
+    response.delete_cookie(sess.SESSION_COOKIE, path="/")
+    return {"deleted": ok, "collection_deleted": collection_deleted}
 
 
 def _session_view(s: dict) -> dict:
@@ -186,10 +221,12 @@ def _session_view(s: dict) -> dict:
 
 @app.post("/api/documents/upload")
 async def upload_document(
+    request: Request,
     file: UploadFile | None = File(None),
     session_id: str = Form(...),
     doc_type: str = Form("other"),
 ):
+    session = require_session(request, session_id)
     if doc_type not in DOC_TYPES:
         raise HTTPException(400, f"doc_type must be one of {DOC_TYPES}")
 
@@ -208,11 +245,12 @@ async def upload_document(
     except ParseError as e:
         raise HTTPException(422, str(e))
 
-    return await _ingest(session_id, doc_type, file.filename, parsed)
+    return await _ingest(session, doc_type, file.filename, parsed, len(data))
 
 
 @app.post("/api/documents/text")
-async def upload_text_document(req: TextDocumentRequest):
+async def upload_text_document(req: TextDocumentRequest, request: Request):
+    session = require_session(request, req.session_id)
     if req.doc_type not in DOC_TYPES:
         raise HTTPException(400, f"doc_type must be one of {DOC_TYPES}")
     try:
@@ -222,11 +260,16 @@ async def upload_text_document(req: TextDocumentRequest):
     name = req.name or "pasted-text"
     if "." not in name:
         name += ".txt"
-    return await _ingest(req.session_id, req.doc_type, name, parsed)
+    return await _ingest(
+        session,
+        req.doc_type,
+        name,
+        parsed,
+        len(req.text.encode("utf-8")),
+    )
 
 
-async def _ingest(session_id: str, doc_type: str, filename: str, parsed) -> dict:
-    session = sess.get_or_create(session_id)
+async def _ingest(session: dict, doc_type: str, filename: str, parsed, size_bytes: int) -> dict:
     store = VectorStore(session["session_id"])
     t0 = time.time()
 
@@ -241,6 +284,7 @@ async def _ingest(session_id: str, doc_type: str, filename: str, parsed) -> dict
         "pages": parsed.pages,
         "parser": parsed.parser,
         "keywords": result.keywords[:20],
+        "size_bytes": size_bytes,
         "created_at": time.time(),
     }
     sess.add_document(session, doc_record)
@@ -257,18 +301,14 @@ async def _ingest(session_id: str, doc_type: str, filename: str, parsed) -> dict
 
 
 @app.get("/api/documents/{sid}")
-async def list_documents(sid: str):
-    session = sess.load_session(sid)
-    if session is None:
-        raise HTTPException(404, "Session not found")
+async def list_documents(sid: str, request: Request):
+    session = require_session(request, sid)
     return {"documents": session.get("documents", []), "flags": sess.context_flags(session)}
 
 
 @app.delete("/api/documents/{sid}/{doc_id}")
-async def delete_document(sid: str, doc_id: str):
-    session = sess.load_session(sid)
-    if session is None:
-        raise HTTPException(404, "Session not found")
+async def delete_document(sid: str, doc_id: str, request: Request):
+    session = require_session(request, sid)
     removed = sess.remove_document(session, doc_id)
     if removed is None:
         raise HTTPException(404, "Document not found")
@@ -283,10 +323,8 @@ async def delete_document(sid: str, doc_id: str):
 
 
 @app.post("/api/chat")
-async def chat(req: ChatRequest):
-    session = sess.load_session(req.session_id)
-    if session is None:
-        raise HTTPException(404, "Session not found")
+async def chat(req: ChatRequest, request: Request):
+    session = require_session(request, req.session_id)
 
     mode = req.mode if req.mode in ("auto", *INTERVIEW_TYPES) else "auto"
     sess.update_interview(session, mode=mode)

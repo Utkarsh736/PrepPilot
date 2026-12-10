@@ -9,7 +9,10 @@ A session holds:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import threading
 import time
 import uuid
@@ -22,6 +25,8 @@ SESSIONS_DIR = settings.data_dir / "sessions"
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_HISTORY_MESSAGES = 80  # rolling window persisted
+SESSION_COOKIE = "pp_session"
+SESSION_TOKEN_BYTES = 32
 
 
 def _session_path(session_id: str) -> Path:
@@ -29,11 +34,30 @@ def _session_path(session_id: str) -> Path:
     return SESSIONS_DIR / f"{safe}.json"
 
 
-def new_session() -> dict:
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def verify_token(session: dict, token: str) -> bool:
+    """Constant-time check of a session bearer token."""
+    stored = (session.get("auth") or {}).get("token_hash") or ""
+    if not stored or not token:
+        return False
+    return hmac.compare_digest(stored, _hash_token(token))
+
+
+def new_session() -> tuple[dict, str]:
+    """Create a session and return ``(session, raw_token)``.
+
+    Only the token hash is persisted; the raw token is handed to the caller
+    once so it can be set as an HttpOnly cookie or returned to an API client.
+    """
     sid = uuid.uuid4().hex[:16]
+    token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)
     session = {
         "session_id": sid,
         "created_at": time.time(),
+        "auth": {"token_hash": _hash_token(token), "created_at": time.time()},
         "messages": [],
         "documents": [],
         "interview": {
@@ -47,7 +71,7 @@ def new_session() -> dict:
         "totals": {"messages": 0, "documents": 0},
     }
     _save(session)
-    return session
+    return session, token
 
 
 def _save(session: dict) -> None:

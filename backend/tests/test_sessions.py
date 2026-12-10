@@ -4,9 +4,11 @@ from app.rag import sessions as sess
 
 
 def test_session_lifecycle():
-    s = sess.new_session()
+    s, token = sess.new_session()
     sid = s["session_id"]
     assert len(sid) >= 8
+    assert sess.verify_token(s, token) is True
+    assert sess.verify_token(s, "wrong-token") is False
 
     sess.update_interview(s, mode="hr", current_type="hr", pending_question="Q1?")
     loaded = sess.load_session(sid)
