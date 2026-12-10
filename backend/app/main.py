@@ -21,9 +21,12 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app import observability
 from app.agents.graph import copilot_graph
 from app.config import (
     DOC_TYPES,
@@ -35,13 +38,14 @@ from app.config import (
     max_upload_bytes,
     settings,
 )
-from app.llm import llm_info, resolve_provider_info
+from app.llm import get_llm, llm_info, resolve_provider_info
+from app.observability import RequestContextMiddleware
 from app.rag import sessions as sess
 from app.rag.parser import ParseError, parse_pasted_text, parse_upload
 from app.rag.store import VectorStore, embedding_info, prewarm_local_embeddings
 from app.security.ratelimit import RateLimitMiddleware
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+observability.configure_logging()
 log = logging.getLogger("preppilot")
 
 
@@ -69,6 +73,7 @@ _cors_origins = cors_origins()
 
 # Middleware order (outermost last): CORS → request context → rate limit.
 app.add_middleware(RateLimitMiddleware)
+app.add_middleware(RequestContextMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -77,6 +82,29 @@ app.add_middleware(
     allow_headers=["*"],
     max_age=600,
 )
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": exc.detail,
+            "request_id": getattr(request.state, "request_id", ""),
+        },
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": exc.errors(),
+            "request_id": getattr(request.state, "request_id", ""),
+        },
+    )
 
 
 # =====================================================================
@@ -140,6 +168,87 @@ async def health():
         "doc_types": list(DOC_TYPES),
         "interview_types": list(INTERVIEW_TYPES),
     }
+
+
+@app.get("/api/metrics")
+async def metrics():
+    """JSON snapshot of process-local request, provider and fallback counters."""
+    return observability.snapshot()
+
+
+@app.get("/api/ready")
+async def ready(deep: bool = False):
+    """Readiness probe: storage, Chroma, embeddings, and provider presence."""
+    checks: dict = {}
+    required_ok = True
+
+    try:
+        probe = settings.data_dir / ".ready-probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        checks["data_dir"] = {"ok": True, "path": str(settings.data_dir)}
+    except Exception as exc:
+        required_ok = False
+        checks["data_dir"] = {"ok": False, "path": str(settings.data_dir), "error": str(exc)[:200]}
+
+    try:
+        import chromadb
+
+        client = chromadb.PersistentClient(path=str(settings.data_dir / "chroma"))
+        client.heartbeat()
+        checks["chroma"] = {"ok": True, "path": str(settings.data_dir / "chroma")}
+    except Exception as exc:
+        required_ok = False
+        checks["chroma"] = {"ok": False, "error": str(exc)[:200]}
+
+    emb = embedding_info()
+    emb_required = settings.embedding_ready_required
+    emb_ok = (not emb_required) or emb.get("status") == "ready"
+    if not emb_ok:
+        required_ok = False
+    checks["embedding"] = {
+        "ok": emb_ok,
+        "required": emb_required,
+        "status": emb.get("status", "not_loaded"),
+        "provider": emb.get("provider", ""),
+        "error": emb.get("error", ""),
+    }
+
+    checks["providers"] = {
+        "ok": True,
+        "any_key_configured": settings.any_key_configured,
+        "configured": {
+            pid: info.available for pid, info in settings.providers.items()
+        },
+    }
+
+    if deep:
+        provider = settings.active_provider
+        try:
+            llm = get_llm(provider)
+            if llm is None:
+                checks["deep_provider"] = {
+                    "ok": True,
+                    "provider": provider,
+                    "note": "demo mode — no live call",
+                }
+            else:
+                llm.invoke("Reply with the single word OK.")
+                checks["deep_provider"] = {"ok": True, "provider": provider}
+        except Exception as exc:
+            checks["deep_provider"] = {
+                "ok": False,
+                "provider": provider,
+                "error": str(exc)[:200],
+            }
+
+    return JSONResponse(
+        status_code=200 if required_ok else 503,
+        content={
+            "status": "ready" if required_ok else "not_ready",
+            "checks": checks,
+        },
+    )
 
 
 @app.get("/api/models")
@@ -418,6 +527,10 @@ async def chat(req: ChatRequest, request: Request):
     fallback_reason = result.get("fallback_reason") or resolution.fallback_reason
     used_info = llm_info(provider_used, api_key or None)
     byok_used = bool(api_key)
+    request.state.provider_used = provider_used
+    request.state.fallback_used = fallback_used
+    if fallback_used:
+        observability.record_fallback(fallback_reason or "provider fallback")
 
     # ---- persist session updates ----
     sess.add_message(session, "user", req.message.strip())

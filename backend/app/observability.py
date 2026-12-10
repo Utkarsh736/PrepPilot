@@ -10,13 +10,25 @@ LLM usage accounting. Import it from the API layer and the agent nodes.
 
 from __future__ import annotations
 
+import contextvars
+import hashlib
+import json
+import logging
 import math
+import re
 import threading
 import time
+import uuid
 from collections import Counter, deque
+from datetime import UTC, datetime
+
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.config import settings
 
 _STARTED_AT = time.time()
 _LOCK = threading.Lock()
+_REQUEST_ID: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 
 _REQUEST_TOTAL = 0
 _STATUS_COUNTS: Counter[str] = Counter()
@@ -200,3 +212,116 @@ def reset() -> None:
         _OUTPUT_TOKENS.clear()
         _COSTS.clear()
         _FALLBACKS.clear()
+
+
+# ---------------------------------------------------------------------------
+# Request IDs + structured logging
+# ---------------------------------------------------------------------------
+
+
+def current_request_id() -> str:
+    return _REQUEST_ID.get()
+
+
+def _clean_request_id(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "", value or "")[:64]
+
+
+def _session_hash(request) -> str:
+    token = request.cookies.get("pp_session", "")
+    if token:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+    match = re.search(r"/api/(?:sessions|documents)/([^/?#]+)", request.url.path)
+    if match:
+        return hashlib.sha256(match.group(1).encode("utf-8")).hexdigest()[:12]
+    return ""
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Emit one JSON object per line, including request-scoped fields."""
+
+    _EXTRA = (
+        "request_id",
+        "route",
+        "status",
+        "latency_ms",
+        "session_hash",
+        "provider",
+        "fallback",
+    )
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        for key in self._EXTRA:
+            value = getattr(record, key, None)
+            if value not in (None, ""):
+                payload[key] = value
+        if record.exc_info:
+            payload["error"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def configure_logging() -> None:
+    handler = logging.StreamHandler()
+    if settings.log_format == "json":
+        handler.setFormatter(JsonLogFormatter())
+    else:
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        )
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+
+
+class RequestContextMiddleware(BaseHTTPMiddleware):
+    """Attach a request ID, time the request, log it, and record metrics."""
+
+    async def dispatch(self, request, call_next):
+        request_id = _clean_request_id(request.headers.get("x-request-id", "")) or uuid.uuid4().hex
+        token = _REQUEST_ID.set(request_id)
+        request.state.request_id = request_id
+        started = time.perf_counter()
+        try:
+            try:
+                response = await call_next(request)
+            except Exception:
+                latency = (time.perf_counter() - started) * 1000
+                record_request(request.method, request.url.path, 500, latency)
+                logging.getLogger("preppilot.request").exception(
+                    "request failed",
+                    extra={
+                        "request_id": request_id,
+                        "route": f"{request.method} {request.url.path}",
+                        "status": 500,
+                        "latency_ms": round(latency, 1),
+                        "session_hash": _session_hash(request),
+                    },
+                )
+                raise
+
+            latency = (time.perf_counter() - started) * 1000
+            record_request(request.method, request.url.path, response.status_code, latency)
+            response.headers["X-Request-ID"] = request_id
+            logging.getLogger("preppilot.request").info(
+                "request",
+                extra={
+                    "request_id": request_id,
+                    "route": f"{request.method} {request.url.path}",
+                    "status": response.status_code,
+                    "latency_ms": round(latency, 1),
+                    "session_hash": _session_hash(request),
+                    "provider": getattr(request.state, "provider_used", ""),
+                    "fallback": getattr(request.state, "fallback_used", False),
+                },
+            )
+            return response
+        finally:
+            _REQUEST_ID.reset(token)
+

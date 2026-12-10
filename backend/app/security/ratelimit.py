@@ -171,7 +171,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     "detail": (
                         f"Rate limit exceeded for {decision.scope} requests. "
                         f"Retry in {max(1, math.ceil(decision.retry_after))}s."
-                    )
+                    ),
+                    "request_id": getattr(request.state, "request_id", ""),
                 },
                 headers=_headers(decision),
             )

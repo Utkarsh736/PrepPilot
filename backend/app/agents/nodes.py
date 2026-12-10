@@ -14,8 +14,10 @@ import json
 import re
 import time
 
+from app import observability
 from app.agents import fallbacks, prompts
 from app.agents.state import ChatState
+from app.config import settings
 from app.eval.heuristics import looks_like_resume_draft
 from app.llm import dspy_config, get_llm
 from app.rag.store import VectorStore
@@ -80,6 +82,31 @@ def _provider_update(
 def _get_llm(state: ChatState):
     """Build the request's model, honoring a client-supplied API key."""
     return get_llm(state.get("provider"), api_key=state.get("api_key"))
+
+
+def _provider_model(state: ChatState) -> tuple[str, str]:
+    provider = state.get("provider") or "demo"
+    info = settings.providers.get(provider)
+    return provider, (info.model if info else "demo")
+
+
+def _invoke_llm(llm, messages, state: ChatState):
+    """Invoke a LangChain model and record call/usage metrics."""
+    provider, model = _provider_model(state)
+    try:
+        response = llm.invoke(messages)
+    except Exception:
+        observability.record_provider_call(provider, model, success=False)
+        raise
+    input_tokens, output_tokens = observability.extract_usage(response)
+    observability.record_provider_call(
+        provider,
+        model,
+        success=True,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+    return response
 
 
 def _sources_from_chunks(chunks) -> list[dict]:
@@ -211,10 +238,10 @@ def router_node(state: ChatState) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _condense(llm, template: str, chunks_text: str) -> str:
+def _condense(llm, template: str, chunks_text: str, state: ChatState) -> str:
     prompt = prompts.render(template, retrieved_context=chunks_text)
     try:
-        return llm.invoke(prompt).content.strip()
+        return _invoke_llm(llm, prompt, state).content.strip()
     except Exception:
         # graceful: truncated raw chunks
         return chunks_text[:1800]
@@ -273,10 +300,18 @@ def context_node(state: ChatState) -> dict:
     profile_summary, jd_summary = "", ""
     if has_profile:
         raw = prompts.context_block(profile_chunks)[0]
-        profile_summary = _condense(llm, prompts.PROFILE_CONDENSER_PROMPT, raw) if llm else raw[:2000]
+        profile_summary = (
+            _condense(llm, prompts.PROFILE_CONDENSER_PROMPT, raw, state)
+            if llm
+            else raw[:2000]
+        )
     if has_jd:
         raw = prompts.context_block(jd_chunks)[0]
-        jd_summary = _condense(llm, prompts.JD_CONDENSER_PROMPT, raw) if llm else raw[:1200]
+        jd_summary = (
+            _condense(llm, prompts.JD_CONDENSER_PROMPT, raw, state)
+            if llm
+            else raw[:1200]
+        )
 
     detail = (
         f"profile: {'✓' if has_profile else '✗'} · job description: {'✓' if has_jd else '✗'} · "
@@ -352,11 +387,13 @@ def interview_node(state: ChatState) -> dict:
             ),
         )
         try:
-            reply = llm.invoke(
+            reply = _invoke_llm(
+                llm,
                 [
                     ("system", sys_prompt),
                     ("human", user_message),
-                ]
+                ],
+                state,
             ).content.strip()
             llm_used = True
         except Exception as e:  # LLM failed mid-flight → demo fallback
@@ -417,8 +454,13 @@ def resume_node(state: ChatState) -> dict:
             retrieved_context=prompts.context_block(state.get("context_chunks") or [])[0][:6000],
         )
         try:
-            reply = llm.invoke(
-                [("system", sys_prompt), ("human", state.get("user_message", "Tailor my resume for this role."))]
+            reply = _invoke_llm(
+                llm,
+                [
+                    ("system", sys_prompt),
+                    ("human", state.get("user_message", "Tailor my resume for this role.")),
+                ],
+                state,
             ).content
             llm_used = True
         except Exception as e:
@@ -490,8 +532,10 @@ def critique_node(state: ChatState) -> dict:
             resume_draft=draft[:8000],
         )
         try:
-            raw = llm.invoke(
-                [("system", sys_prompt), ("human", "Review this resume draft.")]
+            raw = _invoke_llm(
+                llm,
+                [("system", sys_prompt), ("human", "Review this resume draft.")],
+                state,
             ).content
             evaluation = _parse_json_block(raw)
             llm_used = evaluation is not None
@@ -571,7 +615,11 @@ def general_node(state: ChatState) -> dict:
             conversation_history=prompts.history_block(state.get("history") or []),
         )
         try:
-            reply = llm.invoke([("system", sys_prompt), ("human", state.get("user_message", ""))]).content.strip()
+            reply = _invoke_llm(
+                llm,
+                [("system", sys_prompt), ("human", state.get("user_message", ""))],
+                state,
+            ).content.strip()
             llm_used = True
         except Exception as e:
             reply = None

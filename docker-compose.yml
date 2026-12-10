@@ -16,7 +16,7 @@ services:
       - preppilot-data:/app/data
       - preppilot-embed-cache:/app/.cache/chroma
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/ready"]
       interval: 15s
       timeout: 5s
       retries: 5

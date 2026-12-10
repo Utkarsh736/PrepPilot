@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import threading
 
+from app import observability
 from app.config import settings
 
 _lock = threading.Lock()
@@ -134,6 +135,10 @@ def classify_intent(
     lm = get_dspy_lm(provider, api_key)
     if lm is None:
         return None
+    from app.llm import resolve_provider
+
+    pid = resolve_provider(provider, (api_key or "").strip() or None)
+    model = settings.providers[pid].model if pid in settings.providers else pid
     try:
         with dspy.context(lm=lm):
             predictor = dspy.ChainOfThought(ClassifyIntent)
@@ -143,6 +148,7 @@ def classify_intent(
                 active_mode=active_mode or "auto",
                 last_question_asked=last_question or "(none)",
             )
+            observability.record_provider_call(pid, model)
             intent = str(out.intent).strip().lower()
             itype = str(out.interview_type).strip().lower()
             is_answer_raw = str(out.is_answer).strip().lower()
@@ -158,6 +164,7 @@ def classify_intent(
                 "is_answer": bool(is_answer),
             }
     except Exception:
+        observability.record_provider_call(pid, model, success=False)
         return None
 
 
@@ -172,6 +179,10 @@ def score_answer_dspy(
     lm = get_dspy_lm(provider, api_key)
     if lm is None:
         return None
+    from app.llm import resolve_provider
+
+    pid = resolve_provider(provider, (api_key or "").strip() or None)
+    model = settings.providers[pid].model if pid in settings.providers else pid
     try:
         with dspy.context(lm=lm):
             predictor = dspy.ChainOfThought(ScoreAnswer)
@@ -180,6 +191,7 @@ def score_answer_dspy(
                 answer=answer[:6000],
                 role_context=role_context[:2500] or "(none provided)",
             )
+            observability.record_provider_call(pid, model)
 
             def _clamp(v) -> int:
                 try:
@@ -205,4 +217,5 @@ def score_answer_dspy(
                 "model_answer": str(out.model_answer).strip(),
             }
     except Exception:
+        observability.record_provider_call(pid, model, success=False)
         return None
