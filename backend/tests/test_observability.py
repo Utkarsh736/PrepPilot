@@ -27,6 +27,25 @@ def test_error_responses_carry_the_request_id():
         assert r.json()["request_id"] == r.headers["x-request-id"]
 
 
+def test_route_normalization_keeps_static_document_paths():
+    assert (
+        observability._normalize_route("POST", "/api/documents/text")
+        == "POST /api/documents/text"
+    )
+    assert (
+        observability._normalize_route("POST", "/api/documents/upload")
+        == "POST /api/documents/upload"
+    )
+    assert (
+        observability._normalize_route("GET", "/api/documents/sess-1")
+        == "GET /api/documents/{sid}"
+    )
+    assert (
+        observability._normalize_route("DELETE", "/api/documents/sess-1/doc-2")
+        == "DELETE /api/documents/{sid}/{doc_id}"
+    )
+
+
 def test_metrics_snapshot_counts_requests_and_provider_usage():
     observability.record_provider_call(
         "demo", "demo", success=True, input_tokens=10, output_tokens=20

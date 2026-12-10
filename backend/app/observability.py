@@ -76,8 +76,12 @@ def _normalize_route(method: str, path: str) -> str:
     if len(parts) >= 3 and parts[0] == "api" and parts[1] == "sessions":
         parts[2] = "{sid}"
     if len(parts) >= 3 and parts[0] == "api" and parts[1] == "documents":
-        parts[2] = "{sid}"
-        if len(parts) >= 4:
+        if len(parts) == 3:
+            # /api/documents/upload and /api/documents/text are fixed routes.
+            if parts[2] not in ("upload", "text"):
+                parts[2] = "{sid}"
+        else:
+            parts[2] = "{sid}"
             parts[3] = "{doc_id}"
     return f"{method.upper()} /" + "/".join(parts)
 
