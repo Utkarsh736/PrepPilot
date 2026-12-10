@@ -5,7 +5,10 @@
  * - Sandbox (default): requests go through the Caddy gateway using the
  *   `XTransformPort=8000` query param (same-origin, no CORS needed).
  * - Local dev (optional): set NEXT_PUBLIC_API_BASE=http://localhost:8000 in
- *   the frontend .env to hit the FastAPI backend directly (CORS is open).
+ *   the frontend .env to hit the FastAPI backend directly.
+ *
+ * Every request sends cookies (`credentials: "include"`) so the HttpOnly
+ * session token is attached automatically.
  */
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
@@ -17,9 +20,27 @@ function url(path: string): string {
   return `/${clean}?XTransformPort=${BACKEND_PORT}`;
 }
 
+/** HTTP error with the backend status so callers can react (e.g. 401). */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly retryAfter: number | null;
+
+  constructor(message: string, status: number, retryAfter: number | null = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+export function isApiError(error: unknown): error is ApiError {
+  return error instanceof ApiError;
+}
+
 async function jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url(path), {
     ...init,
+    credentials: "include",
     headers: {
       ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
       ...(init?.headers ?? {}),
@@ -33,7 +54,12 @@ async function jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* ignore */
     }
-    throw new Error(detail);
+    const retryAfter = Number(res.headers.get("retry-after"));
+    throw new ApiError(
+      String(detail),
+      res.status,
+      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null
+    );
   }
   return res.json() as Promise<T>;
 }

@@ -8,6 +8,7 @@ import {
   getHealth,
   getModels,
   getSession,
+  isApiError,
   sendChat,
 } from "@/lib/copilot-api";
 import type {
@@ -66,7 +67,13 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
         if (savedMode) setMode(savedMode);
 
         const saved = localStorage.getItem(LS_SESSION);
-        let view = saved ? await getSession(saved).catch(() => null) : null;
+        let view = saved
+          ? await getSession(saved).catch(() => {
+              // Expired/unknown session token (or a stale id) → start clean.
+              localStorage.removeItem(LS_SESSION);
+              return null;
+            })
+          : null;
         if (!view) {
           view = await createSession();
           localStorage.setItem(LS_SESSION, view.session_id);
@@ -126,7 +133,22 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
       setMessages((prev) => [...prev, userMsg]);
       setThinking(true);
       try {
-        const res = await sendChat(sessionId, text, mode, provider);
+        let activeSessionId = sessionId;
+        let res: Awaited<ReturnType<typeof sendChat>>;
+        try {
+          res = await sendChat(activeSessionId, text, mode, provider);
+        } catch (error) {
+          // The cookie may have expired or the session may have been cleared.
+          // Recover once with a fresh session, then retry the same message.
+          if (!isApiError(error) || error.status !== 401) throw error;
+          const view = await createSession();
+          localStorage.setItem(LS_SESSION, view.session_id);
+          activeSessionId = view.session_id;
+          setSessionId(view.session_id);
+          setDocuments(view.documents ?? []);
+          setFlags(view.flags ?? null);
+          res = await sendChat(activeSessionId, text, mode, provider);
+        }
         const assistantMsg: ChatMessage = {
           id: `new-${Date.now()}`,
           role: "assistant",
