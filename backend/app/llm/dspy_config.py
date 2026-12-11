@@ -9,7 +9,6 @@ caller falls back to deterministic heuristics — the app never breaks.
 
 from __future__ import annotations
 
-import hashlib
 import threading
 
 from app import observability
@@ -91,8 +90,42 @@ if DSPY_AVAILABLE:
 # ---------------------------------------------------------------------------
 
 
+def _build_lm(pid: str, key: str):
+    """Construct one DSPy LM without touching the cache."""
+    try:
+        if pid == "gemini":
+            return dspy.LM(
+                f"gemini/{settings.providers['gemini'].model}",
+                api_key=key or settings.google_key,
+                temperature=settings.temperature,
+                max_tokens=4096,
+            )
+        if pid == "groq":
+            return dspy.LM(
+                f"groq/{settings.providers['groq'].model}",
+                api_key=key or settings.groq_key,
+                temperature=settings.temperature,
+                max_tokens=4096,
+            )
+        if pid == "openrouter":
+            return dspy.LM(
+                f"openrouter/{settings.providers['openrouter'].model}",
+                api_key=key or settings.openrouter_key,
+                temperature=settings.temperature,
+                max_tokens=4096,
+            )
+    except Exception:  # pragma: no cover
+        return None
+    return None
+
+
 def get_dspy_lm(provider: str, api_key: str | None = None):
-    """Return a cached DSPy LM for the provider, or None if unavailable."""
+    """Return a DSPy LM for the provider, or None if unavailable.
+
+    Server-key LMs are cached per provider. Client-supplied (BYOK) keys are
+    never cached: they are unique and short-lived, and caching them would let
+    callers grow process memory without bound.
+    """
     if not DSPY_AVAILABLE:
         return None
     from app.llm import resolve_provider
@@ -101,40 +134,16 @@ def get_dspy_lm(provider: str, api_key: str | None = None):
     pid = resolve_provider(provider, key or None)
     if pid == "demo":
         return None
-    cache_key = pid if not key else f"{pid}:{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+
+    if key:
+        return _build_lm(pid, key)
 
     with _lock:
-        if cache_key in _lms:
-            return _lms[cache_key]
-
-        lm = None
-        try:
-            if pid == "gemini":
-                lm = dspy.LM(
-                    f"gemini/{settings.providers['gemini'].model}",
-                    api_key=key or settings.google_key,
-                    temperature=settings.temperature,
-                    max_tokens=4096,
-                )
-            elif pid == "groq":
-                lm = dspy.LM(
-                    f"groq/{settings.providers['groq'].model}",
-                    api_key=key or settings.groq_key,
-                    temperature=settings.temperature,
-                    max_tokens=4096,
-                )
-            elif pid == "openrouter":
-                lm = dspy.LM(
-                    f"openrouter/{settings.providers['openrouter'].model}",
-                    api_key=key or settings.openrouter_key,
-                    temperature=settings.temperature,
-                    max_tokens=4096,
-                )
-        except Exception:  # pragma: no cover
-            lm = None
-
+        if pid in _lms:
+            return _lms[pid]
+        lm = _build_lm(pid, "")
         if lm is not None:
-            _lms[cache_key] = lm
+            _lms[pid] = lm
         return lm
 
 
