@@ -96,7 +96,7 @@ def run_state_machine_smoke() -> dict:
     from app.rag import sessions as sess
 
     checks = []
-    s = sess.new_session()
+    s, _token = sess.new_session()
     sid = s["session_id"]
     checks.append(("session_created", bool(sid)))
 
