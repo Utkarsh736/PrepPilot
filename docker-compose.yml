@@ -25,10 +25,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE: http://localhost:8000
     ports:
       - "3000:3000"
-    environment:
-      NEXT_PUBLIC_API_BASE: http://localhost:8000
     depends_on:
       backend:
         condition: service_healthy
