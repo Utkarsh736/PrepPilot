@@ -2,7 +2,6 @@
 
 from app.eval.heuristics import score_answer, star_analysis
 
-
 STRONG = (
     "At my previous company in 2023, two senior engineers disagreed on API design. "
     "I was tasked with unblocking the release. I scheduled a design review, wrote a "

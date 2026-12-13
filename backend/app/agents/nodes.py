@@ -346,7 +346,6 @@ def interview_node(state: ChatState) -> dict:
     update: dict = {"new_interview_type": itype, "turn_increment": 1}
     evaluation = None
     llm = _get_llm(state)
-    llm_used = False
     llm_error = ""
 
     # ---- structured scoring when the user answered ----
@@ -395,7 +394,6 @@ def interview_node(state: ChatState) -> dict:
                 ],
                 state,
             ).content.strip()
-            llm_used = True
         except Exception as e:  # LLM failed mid-flight → demo fallback
             reply = None
             llm_error = f"{type(e).__name__}: {e}"
@@ -443,7 +441,6 @@ def resume_node(state: ChatState) -> dict:
     t0 = time.time()
     llm = _get_llm(state)
     reply = None
-    llm_used = False
     llm_error = ""
 
     if llm is not None and (state.get("has_profile") or state.get("context_chunks")):
@@ -462,7 +459,6 @@ def resume_node(state: ChatState) -> dict:
                 ],
                 state,
             ).content
-            llm_used = True
         except Exception as e:
             reply = None
             llm_error = f"{type(e).__name__}: {e}"

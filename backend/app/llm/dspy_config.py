@@ -219,7 +219,7 @@ def score_answer_dspy(
 
             def _clamp(v) -> int:
                 try:
-                    n = int(round(float(str(v).strip().split()[0])))
+                    n = round(float(str(v).strip().split()[0]))
                 except Exception:
                     n = 5
                 return max(1, min(10, n))

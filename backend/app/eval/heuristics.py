@@ -27,20 +27,28 @@ _STAR_SIGNALS = {
         r"\b(the situation|context|backdrop|setting) (was|is)",
     ],
     "task": [
-        r"\b(i was (asked|tasked|responsible)|my (task|job|goal|role) was|"
-        r"we needed to|i had to|the objective)",
+        (
+            r"\b(i was (asked|tasked|responsible)|my (task|job|goal|role) was|"
+            r"we needed to|i had to|the objective)"
+        ),
     ],
     "action": [
-        r"\b(i (built|led|designed|implemented|created|migrated|refactored|"
-        r"proposed|wrote|automated|negotiated|debugged|shipped|launched|"
-        r"mentored|owned|drove|architected|optimized|delivered|scheduled|facilitated))",
+        (
+            r"\b(i (built|led|designed|implemented|created|migrated|refactored|"
+            r"proposed|wrote|automated|negotiated|debugged|shipped|launched|"
+            r"mentored|owned|drove|architected|optimized|delivered|scheduled|facilitated))"
+        ),
         r"\b(my approach|i decided|i started by)",
     ],
     "result": [
-        r"\b(resulted|achieved|reduced|increased|improved|saved|delivered|"
-        r"grew|decreased|shipped)",
-        r"\d+\s?%|\b\d+(k|m)?\s?(users|customers|hours|days|requests|rps|"
-        r"records|rows)\b",
+        (
+            r"\b(resulted|achieved|reduced|increased|improved|saved|delivered|"
+            r"grew|decreased|shipped)"
+        ),
+        (
+            r"\d+\s?%|\b\d+(k|m)?\s?(users|customers|hours|days|requests|rps|"
+            r"records|rows)\b"
+        ),
         r"\b(as a result|in the end|after \w+ (weeks|months))",
     ],
 }
@@ -245,7 +253,13 @@ def looks_like_resume_draft(text: str) -> bool:
     """Cheap detector: does this text look like a pasted resume?"""
     if len(text) < 200:
         return False
-    bullets = len(re.findall(r"^\s*[-•*·]\s+\S", text, flags=re.M))
-    headings = len(re.findall(r"^\s*(experience|education|skills|summary|projects|work history)\b", text, flags=re.I | re.M))
+    bullets = len(re.findall(r"^\s*[-•*·]\s+\S", text, flags=re.MULTILINE))
+    headings = len(
+        re.findall(
+            r"^\s*(experience|education|skills|summary|projects|work history)\b",
+            text,
+            flags=re.IGNORECASE | re.MULTILINE,
+        )
+    )
     has_contact = bool(re.search(r"[\w.+-]+@[\w-]+\.\w+|linkedin\.com/\w+|\+?\d[\d\s-]{7,}", text))
     return bullets >= 4 or (headings >= 2 and bullets >= 2) or (has_contact and headings >= 1)

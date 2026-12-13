@@ -198,7 +198,6 @@ def demo_tailor_resume(context_chunks, has_jd: bool) -> str:
 
     kws = _doc_keywords(context_chunks)
     profile_chunks = [c for c in context_chunks if c.doc_type in ("resume", "work_experience", "education")]
-    jd_chunks = [c for c in context_chunks if c.doc_type == "job_description"]
 
     # pull the densest chunk as a "summary seed"
     seed = max(profile_chunks, key=lambda c: len(c.text)) if profile_chunks else context_chunks[0]
@@ -231,7 +230,7 @@ def demo_critique_resume(draft: str, context_text: str, has_jd: bool) -> dict:
     from app.eval.heuristics import keyword_overlap, text_stats
 
     stats = text_stats(draft)
-    bullets = len(re.findall(r"^\s*[-•*·]\s+\S", draft, flags=re.M))
+    bullets = len(re.findall(r"^\s*[-•*·]\s+\S", draft, flags=re.MULTILINE))
     has_metrics = bool(re.search(r"\d+\s?%|\b\d{2,}\b", draft))
     has_contact = bool(re.search(r"[\w.+-]+@[\w-]+\.\w+|linkedin\.com/\w+", draft))
     overlap = keyword_overlap(draft, context_text, limit=12) if context_text else {"matched": [], "missing": [], "ratio": 0}
