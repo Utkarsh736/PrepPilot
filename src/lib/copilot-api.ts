@@ -4,8 +4,9 @@
  * Routing rules:
  * - Sandbox (default): requests go through the Caddy gateway using the
  *   `XTransformPort=8000` query param (same-origin, no CORS needed).
- * - Local dev (optional): set NEXT_PUBLIC_API_BASE=http://localhost:8000 in
- *   the frontend .env to hit the FastAPI backend directly.
+ * - Local dev (required): set NEXT_PUBLIC_API_BASE=http://localhost:8000 in
+ *   `.env.local` to hit the FastAPI backend directly. Without it, `next dev`
+ *   has no gateway to proxy the request and every API call returns 404.
  *
  * Every request sends cookies (`credentials: "include"`) so the HttpOnly
  * session token is attached automatically.

@@ -87,12 +87,16 @@ Backend listens on **http://localhost:8000**.
 ```bash
 # from repo root
 bun install                   # or: npm install / pnpm install
-# optional: point at local backend
+# required for local dev: point the browser at FastAPI
 echo 'NEXT_PUBLIC_API_BASE=http://localhost:8000' > .env.local
 bun run dev                   # or: npm run dev — http://localhost:3000
 ```
 
-Without `NEXT_PUBLIC_API_BASE`, the client assumes a same-origin gateway that forwards `?XTransformPort=8000` (sandbox-style). For pure local dev, set the env var so the frontend talks to FastAPI directly (CORS is enabled).
+`NEXT_PUBLIC_API_BASE` is **required** for local development. Without it the
+client falls back to the sandbox-style same-origin gateway
+(`?XTransformPort=8000`), which only exists behind that gateway. `next dev` has
+no such proxy, so API calls return 404. Restart `next dev` after changing
+`.env.local` — Next reads the value when the dev server starts.
 
 ### 3. API keys (free tiers)
 
@@ -157,6 +161,12 @@ development CORS defaults to `http://localhost:3000` and
 `http://127.0.0.1:3000`; production refuses to start unless `CORS_ORIGINS` is
 explicit and does not contain `*`. Credentials are enabled only for explicit
 origins.
+
+Open the app at `http://localhost:3000`. If you use `127.0.0.1` instead, use it
+for `NEXT_PUBLIC_API_BASE` too — the session cookie is `SameSite=Lax`, so
+mixing `127.0.0.1` and `localhost` drops the cookie and session-authenticated
+requests return 401. Next's LAN URL (`http://192.168.x.x:3000`) is not in the
+default allowlist; add it to `CORS_ORIGINS` in `backend/.env` if you need it.
 
 ### Observability
 
