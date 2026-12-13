@@ -68,7 +68,7 @@ Works with or without uploaded context: with documents every answer is grounded 
 ### Prerequisites
 
 - **Node.js 20+** (or Bun)
-- **Python 3.11+**
+- **Python 3.13** — `uv` installs it from `backend/.python-version` if needed
 - **[uv](https://docs.astral.sh/uv/)** (Python package manager)
 
 ### 1. Backend
