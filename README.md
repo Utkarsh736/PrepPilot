@@ -258,9 +258,9 @@ docker compose up --build
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push:
 - backend: ruff, pytest (demo mode), eval smoke gate
-- frontend: install, lint, production build
+- frontend: install, lint, typecheck, production build
 
-No secrets required for the default gate.
+No secrets required for the default gate, and every step is blocking.
 
 ### Development status
 

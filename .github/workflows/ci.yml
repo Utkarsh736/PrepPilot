@@ -20,7 +20,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --group dev
       - name: Lint
-        run: uv run ruff check app tests || true
+        run: uv run ruff check app tests
       - name: Unit + API tests (demo mode, no secrets)
         run: uv run pytest -q
         env:
@@ -40,7 +40,7 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
       - name: Lint
-        run: bun run lint || true
+        run: bun run lint
       - name: Typecheck
         run: bun run typecheck
       - name: Build
