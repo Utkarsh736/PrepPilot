@@ -225,7 +225,31 @@ of that path must be configured explicitly:
 
 Deploy `backend/` wherever you like (Render, Railway, Fly.io, a VPS, …) and
 confirm `https://<your-api-host>/api/health` returns `{"status": "ok", …}`.
-In the backend's environment (`backend/.env`, see `backend/.env.example`) set:
+
+**On Render (free, blueprint included):** this repo ships a `render.yaml`
+Blueprint for a free Docker web service (`backend/Dockerfile`, health check
+`/api/health`). In the Render dashboard choose **New + → Blueprint**, select
+this repo, and Render prompts for the one value it cannot guess:
+
+| Render env var | Value | Notes |
+|---------------|-------|-------|
+| `APP_ENV` | `production` | Set by the blueprint. Makes the session cookie `SameSite=None; Secure` and requires explicit CORS |
+| `CORS_ORIGINS` | `https://<your-app>.vercel.app` | **The only value you must supply** — copy your exact Vercel domain from the Vercel dashboard; scheme + host, no trailing slash. The blueprint prompts for it (`sync: false`) |
+| `GOOGLE_API_KEY` | *(optional)* | Add later under the service's **Environment** tab. One provider key is enough for live AI (Gemini recommended — it also powers embeddings, keeping uploads off the local model on the free plan's small RAM); without any key the service runs in Demo Mode |
+
+Do **not** set `PORT` (Render injects it; the Dockerfile listens on
+`${PORT:-8000}`), `DATA_DIR`, or `SESSION_COOKIE_SAMESITE` (defaults are
+correct for this host). The first build takes several minutes (large image,
+embedding model baked in). The service gets a URL like
+`https://preppilot-api.onrender.com` — use the exact URL shown in the Render
+dashboard (the name may differ if `preppilot-api` was taken). Free-plan
+behaviour to expect: it spins down when idle (first request after idle takes
+~a minute to wake) and its filesystem is ephemeral, so sessions and uploads
+reset on restart/redeploy — fine for demo use; a persistent disk, a paid
+plan, or another host removes both limits with no code changes.
+
+In the backend's environment generally (`backend/.env`, see
+`backend/.env.example`) set:
 
 ```dotenv
 APP_ENV=production
@@ -284,6 +308,7 @@ Bare origin, no trailing slash or path. Two consequences of how Next works:
 | Browser CORS error naming your Vercel origin | Origin not in the backend's `CORS_ORIGINS` | Add the exact `https://<your-app>.vercel.app` origin, restart backend |
 | Session created, then `401` on chat/uploads | Cookie not sent cross-site: backend not in production mode (`SameSite=Lax`), or API served over `http://` so the `Secure; SameSite=None` cookie is rejected | `APP_ENV=production` on the backend and an `https://` API URL in `NEXT_PUBLIC_API_BASE` |
 | Works on `localhost`, fails deployed | `NEXT_PUBLIC_API_BASE` still `http://localhost:8000` in the build | Set the public `https://` API URL in Vercel and redeploy |
+| Backend slow to wake / sessions vanish on render.com | Free plan spun the service down and its disk is ephemeral | Expected on the free plan; upgrade/persistent disk or another host if it matters — no code change needed |
 
 ---
 
