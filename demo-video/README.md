@@ -1,8 +1,9 @@
 # Prep Pilot demo video
 
-A 32.4 second social demo for Prep Pilot, built with
+A 32.4-second social demo for Prep Pilot, built with
 [fframes](https://github.com/dmtrKovalenko/fframes) and rendered on the Skia
-Vulkan backend. 1920x1080 at 30 fps, seven scenes, hard cuts, no audio track.
+Vulkan backend. 1920x1080 at 30 fps, seven scenes, hard cuts, no music or
+voice-over. The rendered file carries a silent audio track.
 
 The visual system follows the app's "quiet cockpit": warm paper, ink, one
 clearance green, Fraunces for display type, Geist for copy and Geist Mono for
@@ -37,9 +38,8 @@ sudo apt-get install -y yasm nasm ffmpeg libx264-dev libx265-dev libopus-dev \
   libvpx-dev libclang-dev clang ninja-build
 ```
 
-`libasound2-dev` is only needed for the native preview player. This crate
-builds the player without its audio feature, so preview may be run with
-`--mute`.
+`libasound2-dev` is only needed for the native preview player's audio. This
+crate builds the player without its audio feature, so use `preview --mute`.
 
 ```sh
 cd demo-video
