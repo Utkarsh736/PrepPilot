@@ -12,7 +12,10 @@ use fframes::{
 mod scenes;
 mod theme;
 
-use scenes::{coaches::CoachesScene, context::ContextScene, hook::HookScene};
+use scenes::{
+    coaches::CoachesScene, context::ContextScene, hook::HookScene, score::ScoreScene,
+    tailor::TailorScene,
+};
 use theme::PAPER;
 
 include_media_dir!(pub struct PreppilotDemoMedia, "media");
@@ -25,6 +28,8 @@ pub struct PreppilotDemoVideo<'a> {
     hook: HookScene,
     context: ContextScene,
     coaches: CoachesScene,
+    score: ScoreScene,
+    tailor: TailorScene,
 }
 
 impl<'a> PreppilotDemoVideo<'a> {
@@ -34,6 +39,8 @@ impl<'a> PreppilotDemoVideo<'a> {
             hook: HookScene,
             context: ContextScene,
             coaches: CoachesScene,
+            score: ScoreScene,
+            tailor: TailorScene,
         }
     }
 }
@@ -59,7 +66,13 @@ impl Video for PreppilotDemoVideo<'_> {
     }
 
     fn define_scenes(&self) -> Scenes<'_> {
-        Scenes::from(vec![&self.hook as &dyn Scene, &self.context, &self.coaches])
+        Scenes::from(vec![
+            &self.hook as &dyn Scene,
+            &self.context,
+            &self.coaches,
+            &self.score,
+            &self.tailor,
+        ])
     }
 
     fn render_frame<'a>(&'a self, frame: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
