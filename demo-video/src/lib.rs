@@ -13,8 +13,8 @@ mod scenes;
 mod theme;
 
 use scenes::{
-    coaches::CoachesScene, context::ContextScene, hook::HookScene, score::ScoreScene,
-    tailor::TailorScene, trace::TraceScene,
+    close::CloseScene, coaches::CoachesScene, context::ContextScene, hook::HookScene,
+    score::ScoreScene, tailor::TailorScene, trace::TraceScene,
 };
 use theme::PAPER;
 
@@ -31,6 +31,7 @@ pub struct PreppilotDemoVideo<'a> {
     score: ScoreScene,
     tailor: TailorScene,
     trace: TraceScene,
+    close: CloseScene,
 }
 
 impl<'a> PreppilotDemoVideo<'a> {
@@ -43,6 +44,7 @@ impl<'a> PreppilotDemoVideo<'a> {
             score: ScoreScene,
             tailor: TailorScene,
             trace: TraceScene,
+            close: CloseScene,
         }
     }
 }
@@ -75,6 +77,7 @@ impl Video for PreppilotDemoVideo<'_> {
             &self.score,
             &self.tailor,
             &self.trace,
+            &self.close,
         ])
     }
 
