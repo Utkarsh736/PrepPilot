@@ -6,6 +6,16 @@ Prep Pilot is an AI interview coach and resume tailor. Upload your resumes, work
 
 Works with or without uploaded context: with documents every answer is grounded in your experience; without them, agents fall back to high-quality general coaching (and a full Demo Mode that needs no API keys).
 
+
+
+
+
+https://github.com/user-attachments/assets/c5050419-9d15-4a02-9bb9-96215a6b67b8
+
+
+
+
+
 ---
 
 ## Features
