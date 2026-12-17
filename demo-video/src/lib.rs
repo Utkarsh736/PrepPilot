@@ -6,14 +6,13 @@
 //! cuts, `strip` to review the motion and `render` for the final file.
 
 use fframes::{
-    AudioMap, Color, Duration, FFramesContext, Frame, Scene, Scenes, Svgr, Video,
-    include_media_dir,
+    AudioMap, Color, Duration, FFramesContext, Frame, Scene, Scenes, Svgr, Video, include_media_dir,
 };
 
 mod scenes;
 mod theme;
 
-use scenes::hook::HookScene;
+use scenes::{coaches::CoachesScene, context::ContextScene, hook::HookScene};
 use theme::PAPER;
 
 include_media_dir!(pub struct PreppilotDemoMedia, "media");
@@ -24,6 +23,8 @@ pub const HEIGHT: usize = 1080;
 pub struct PreppilotDemoVideo<'a> {
     pub media: &'a PreppilotDemoMedia,
     hook: HookScene,
+    context: ContextScene,
+    coaches: CoachesScene,
 }
 
 impl<'a> PreppilotDemoVideo<'a> {
@@ -31,6 +32,8 @@ impl<'a> PreppilotDemoVideo<'a> {
         Self {
             media,
             hook: HookScene,
+            context: ContextScene,
+            coaches: CoachesScene,
         }
     }
 }
@@ -56,7 +59,7 @@ impl Video for PreppilotDemoVideo<'_> {
     }
 
     fn define_scenes(&self) -> Scenes<'_> {
-        Scenes::from(vec![&self.hook as &dyn Scene])
+        Scenes::from(vec![&self.hook as &dyn Scene, &self.context, &self.coaches])
     }
 
     fn render_frame<'a>(&'a self, frame: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {

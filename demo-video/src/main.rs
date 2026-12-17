@@ -1,13 +1,13 @@
+use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
 #[cfg(all(
     not(test),
     feature = "dynamic-linking",
-    any(target_os = "macos", target_os = "linux"), not(target_feature = "crt-static"),
+    any(target_os = "macos", target_os = "linux"),
+    not(target_feature = "crt-static"),
 ))]
 use fframes_dylib as _;
-use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
 use fframes_skia_renderer::{
-    SkiaFFramesRenderer, SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig,
-    vulkan::SkiaVulkanCtx,
+    SkiaFFramesRenderer, SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig, vulkan::SkiaVulkanCtx,
 };
 use preppilot_demo::{HEIGHT, PreppilotDemoMedia, PreppilotDemoVideo, WIDTH};
 use std::process::ExitCode;

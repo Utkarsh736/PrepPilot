@@ -1,11 +1,11 @@
 use fframes::{
-    animation::Easing, Duration, FFramesContext, FontStyle, Frame, Scene, Svgr, Transform,
+    Duration, FFramesContext, FontStyle, Frame, Scene, Svgr, Transform, animation::Easing,
 };
 
 use crate::theme::*;
 
 pub const VISIBLE: f32 = 3.7;
-pub const DURATION: f32 = VISIBLE + OVERLAP;
+pub const DURATION: f32 = VISIBLE;
 
 /// Cold open: the attitude indicator settles while the product line rises
 /// line by line. The first frame already carries the brand and the headline.
@@ -19,7 +19,7 @@ impl Scene for HookScene {
 
     fn render_frame<'a>(&'a self, mut frame: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
         let t = frame.seconds();
-        let fade = fade_out(t, DURATION);
+        let fade = 1.0;
         let size = fit_size(
             &mut frame,
             ctx,

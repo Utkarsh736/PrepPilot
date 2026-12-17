@@ -3,9 +3,7 @@
 //! the app's `globals.css` and brand mark, scaled for a 1920x1080 canvas.
 
 use fframes::animation::{AnimationRuntime, Easing};
-use fframes::{
-    AnimateRuntimeInput, FFramesContext, FontQuery, FontStyle, Frame, Svgr, Transform,
-};
+use fframes::{AnimateRuntimeInput, FFramesContext, FontQuery, FontStyle, Frame, Svgr, Transform};
 use std::sync::LazyLock;
 
 pub const PAPER: &str = "#faf9f6";
