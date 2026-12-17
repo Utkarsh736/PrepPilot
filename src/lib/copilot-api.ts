@@ -2,17 +2,36 @@
  * Prep Pilot API client.
  *
  * Routing rules:
- * - Sandbox (default): requests go through the Caddy gateway using the
- *   `XTransformPort=8000` query param (same-origin, no CORS needed).
+ * - Production on Vercel (explicit, build-time): set
+ *   `NEXT_PUBLIC_API_BASE=https://<fastapi-host>` in the Vercel project's
+ *   Environment Variables (Production, and Preview if used) and deploy.
+ *   Next inlines `NEXT_PUBLIC_*` into the client bundle at build time, so
+ *   the value must be present when `next build` runs — changing a runtime
+ *   env var after deployment (or setting it only on the server) never
+ *   reaches the browser, and a redeploy is required. The FastAPI backend
+ *   itself runs on a separate host (any HTTPS host serving the backend on
+ *   its usual port 8000); point this at its public base URL, bare origin,
+ *   no trailing path. `next.config.ts` fails the Vercel production build
+ *   when this is unset, because the fallback below does not exist there.
  * - Local dev (required): set NEXT_PUBLIC_API_BASE=http://localhost:8000 in
- *   `.env.local` to hit the FastAPI backend directly. Without it, `next dev`
- *   has no gateway to proxy the request and every API call returns 404.
+ *   `.env.local` (see `.env.example`) to hit the FastAPI backend directly.
+ *   Without it, `next dev` has no gateway to proxy the request and every
+ *   API call returns 404.
+ * - Sandbox (default when unset): requests go through the Caddy gateway
+ *   using the `XTransformPort=8000` query param (same-origin, no CORS
+ *   needed). There is no such gateway on Vercel, which is why production
+ *   must set the variable explicitly.
  *
  * Every request sends cookies (`credentials: "include"`) so the HttpOnly
- * session token is attached automatically.
+ * session token is attached automatically. On the split Vercel/API hosts
+ * that cookie is cross-site, so the backend must issue it as
+ * `SameSite=None; Secure` in production (its default when
+ * `APP_ENV=production`) — a `SameSite=Lax` cookie would be withheld from
+ * these fetches and session-authenticated calls would return 401 even
+ * with CORS configured. See "Deployment" in the README.
  */
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE ?? "").trim().replace(/\/+$/, "");
 const BACKEND_PORT = 8000;
 
 function url(path: string): string {
