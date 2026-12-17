@@ -1,0 +1,42 @@
+# Render Blueprint for the Prep Pilot backend (free web service).
+# Docs: https://render.com/docs/blueprint-spec
+#
+# Create it from the Render dashboard: New + → Blueprint, select this repo.
+# Render reads this file, prompts for the sync:false values below, builds
+# backend/Dockerfile, and gives the service a public https:// URL
+# (https://preppilot-api.onrender.com unless the name is taken). Paste that
+# exact URL into Vercel's NEXT_PUBLIC_API_BASE and redeploy — see the
+# Deployment section in README.md.
+#
+# Free-plan behaviour to expect: the service spins down after inactivity
+# (first request after idle takes ~a minute to wake) and its filesystem is
+# ephemeral, so sessions and uploaded documents reset when it restarts or
+# redeploys. That is fine for demo use; a persistent disk or a paid plan /
+# another host removes both limits without code changes.
+services:
+  - type: web
+    name: preppilot-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/health
+    envVars:
+      # Production mode: requires an explicit CORS origin (below) and makes
+      # the session cookie SameSite=None; Secure by default, which is what
+      # lets it accompany cross-site fetches from the Vercel frontend.
+      - key: APP_ENV
+        value: production
+      # Exact Vercel origin (scheme + host, no trailing slash), e.g.
+      # https://prep-pilot-xyz.vercel.app — copy it from the Vercel project
+      # dashboard. Render prompts for this value when creating the service.
+      - key: CORS_ORIGINS
+        sync: false
+      # Optional, add after deploy under Environment if you want live AI
+      # instead of Demo Mode — one provider key is enough:
+      #   GOOGLE_API_KEY  (recommended; also powers embeddings, so uploads
+      #                    stay off the local model on the small free RAM)
+      #   GROQ_API_KEY / OPENROUTER_API_KEY
+      # Deliberately NOT set here: PORT (Render injects it; the Dockerfile
+      # CMD listens on ${PORT:-8000}), DATA_DIR and SESSION_COOKIE_SAMESITE
+      # (defaults are correct for this host).
