@@ -177,6 +177,42 @@ def cors_origins() -> list[str]:
     return origins
 
 
+def session_cookie_samesite() -> str:
+    """``SameSite`` attribute for the ``pp_session`` cookie: lax|strict|none.
+
+    The deployed topology is a Vercel frontend on one host calling a
+    separately hosted FastAPI backend on another — a *cross-site* fetch.
+    Browsers withhold ``Lax`` cookies from cross-site requests (``Lax`` only
+    rides along on same-site requests and top-level GET navigations), so a
+    production default of ``lax`` would fail every session-authenticated
+    call with 401 even when CORS allows the origin and the client sends
+    ``credentials: "include"``. Production therefore defaults to ``none``;
+    development keeps ``lax`` (localhost:3000 → localhost:8000 is same-site,
+    so the cookie still flows, with CSRF protection intact). Set
+    ``SESSION_COOKIE_SAMESITE=lax`` explicitly for a same-origin production
+    deployment (frontend and API behind one host) to restore that protection.
+    """
+    raw = _env("SESSION_COOKIE_SAMESITE").lower()
+    if raw:
+        if raw not in ("lax", "strict", "none"):
+            raise RuntimeError(
+                f"SESSION_COOKIE_SAMESITE must be lax, strict or none, got {raw!r}"
+            )
+        return raw
+    return "none" if settings.app_env == "production" else "lax"
+
+
+def session_cookie_secure() -> bool:
+    """``Secure`` attribute for the session cookie.
+
+    Always set in production, and forced whenever ``SameSite=None`` — browsers
+    reject ``None`` cookies without ``Secure``. That implies the cross-site
+    production topology needs the API on HTTPS (a ``Secure`` cookie is only
+    sent over https, aside from the localhost secure-context exception).
+    """
+    return settings.app_env == "production" or session_cookie_samesite() == "none"
+
+
 def _int_env(key: str, default: int, minimum: int = 0) -> int:
     try:
         return max(minimum, int(_env(key) or default))

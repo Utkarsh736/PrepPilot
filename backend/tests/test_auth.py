@@ -1,7 +1,13 @@
 """Session ownership: HttpOnly cookie plus Authorization: Bearer fallback."""
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.config import (
+    session_cookie_samesite,
+    session_cookie_secure,
+    settings,
+)
 from app.main import app
 from app.rag import sessions as sess
 
@@ -83,6 +89,57 @@ def test_delete_session_revokes_access_and_clears_cookie():
         assert r.json()["collection_deleted"] is True
         assert client.cookies.get(sess.SESSION_COOKIE) is None
         assert client.get(f"/api/sessions/{sid}").status_code == 404
+
+
+def test_cookie_samesite_defaults_to_lax_in_development(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.delenv("SESSION_COOKIE_SAMESITE", raising=False)
+    assert session_cookie_samesite() == "lax"
+    assert session_cookie_secure() is False
+
+
+def test_cookie_samesite_defaults_to_none_and_secure_in_production(monkeypatch):
+    # Separately hosted Vercel frontend + API is cross-site: a Lax cookie
+    # would never accompany the browser's API fetches.
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.delenv("SESSION_COOKIE_SAMESITE", raising=False)
+    assert session_cookie_samesite() == "none"
+    assert session_cookie_secure() is True
+
+
+def test_cookie_samesite_explicit_value_wins_and_none_forces_secure(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setenv("SESSION_COOKIE_SAMESITE", "none")
+    assert session_cookie_samesite() == "none"
+    assert session_cookie_secure() is True
+
+    # Same-origin production can keep Lax CSRF protection explicitly.
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setenv("SESSION_COOKIE_SAMESITE", "lax")
+    assert session_cookie_samesite() == "lax"
+    assert session_cookie_secure() is True
+
+
+def test_cookie_samesite_rejects_unknown_value(monkeypatch):
+    monkeypatch.setenv("SESSION_COOKIE_SAMESITE", "sometimes")
+    with pytest.raises(RuntimeError):
+        session_cookie_samesite()
+
+
+def test_create_session_sets_cookie_with_configured_samesite(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setenv("CORS_ORIGINS", "https://app.example.com")
+    monkeypatch.delenv("SESSION_COOKIE_SAMESITE", raising=False)
+    with TestClient(app) as client:
+        r = client.post("/api/sessions")
+        sid = r.json()["session_id"]
+        try:
+            set_cookie = r.headers["set-cookie"].lower()
+            assert "samesite=none" in set_cookie
+            assert "secure" in set_cookie
+            assert "httponly" in set_cookie
+        finally:
+            _cleanup(sid)
 
 
 def test_upload_requires_session_ownership():
