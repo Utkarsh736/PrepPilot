@@ -1,0 +1,12 @@
+# Build context for backend/Dockerfile (local Docker and Render both build
+# from backend/, so the repo-root .dockerignore does not apply here).
+.venv
+data
+.env
+.env.*
+!.env.example
+.git
+.pytest_cache
+.ruff_cache
+**/__pycache__
+**/*.pyc

@@ -26,7 +26,11 @@ COPY run.sh ./
 ENV DATA_DIR=/app/data
 ENV EMBEDDING_PREWARM=auto
 ENV PYTHONUNBUFFERED=1
+# Informational for local Docker; hosted platforms (Render, Cloud Run, …)
+# inject their own PORT and ignore EXPOSE.
 EXPOSE 8000
 
-# Demo mode by default (no keys required)
-CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Demo mode by default (no keys required). Listen on $PORT when the host
+# provides one (Render sets PORT=10000), falling back to 8000 for local
+# Docker / docker-compose where nothing sets it.
+CMD ["sh", "-c", "exec uv run uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
