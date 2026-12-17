@@ -37,6 +37,8 @@ from app.config import (
     max_documents_per_session,
     max_session_upload_bytes,
     max_upload_bytes,
+    session_cookie_samesite,
+    session_cookie_secure,
     settings,
 )
 from app.llm import get_llm, llm_info, resolve_provider_info
@@ -292,13 +294,17 @@ async def models():
 @app.post("/api/sessions")
 async def create_session(response: Response):
     s, token = sess.new_session()
+    # SameSite/Secure come from config: `lax` in development, `none`+`Secure`
+    # by default in production so the cookie accompanies cross-site fetches
+    # from the Vercel frontend to this separately hosted API. See
+    # config.session_cookie_samesite.
     response.set_cookie(
         key=sess.SESSION_COOKIE,
         value=token,
         max_age=30 * 24 * 3600,
         httponly=True,
-        samesite="lax",
-        secure=settings.app_env == "production",
+        samesite=session_cookie_samesite(),
+        secure=session_cookie_secure(),
         path="/",
     )
     return _session_view(s)
@@ -318,7 +324,15 @@ async def delete_session(sid: str, request: Request, response: Response):
     except Exception:
         collection_deleted = False
     ok = sess.delete_session(sid)
-    response.delete_cookie(sess.SESSION_COOKIE, path="/")
+    # Match the attributes used when the cookie was set, or browsers may
+    # treat the deletion as a different cookie and keep the original.
+    response.delete_cookie(
+        sess.SESSION_COOKIE,
+        path="/",
+        httponly=True,
+        samesite=session_cookie_samesite(),
+        secure=session_cookie_secure(),
+    )
     return {"deleted": ok, "collection_deleted": collection_deleted}
 
 
