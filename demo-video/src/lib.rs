@@ -14,7 +14,7 @@ mod theme;
 
 use scenes::{
     coaches::CoachesScene, context::ContextScene, hook::HookScene, score::ScoreScene,
-    tailor::TailorScene,
+    tailor::TailorScene, trace::TraceScene,
 };
 use theme::PAPER;
 
@@ -30,6 +30,7 @@ pub struct PreppilotDemoVideo<'a> {
     coaches: CoachesScene,
     score: ScoreScene,
     tailor: TailorScene,
+    trace: TraceScene,
 }
 
 impl<'a> PreppilotDemoVideo<'a> {
@@ -41,6 +42,7 @@ impl<'a> PreppilotDemoVideo<'a> {
             coaches: CoachesScene,
             score: ScoreScene,
             tailor: TailorScene,
+            trace: TraceScene,
         }
     }
 }
@@ -72,6 +74,7 @@ impl Video for PreppilotDemoVideo<'_> {
             &self.coaches,
             &self.score,
             &self.tailor,
+            &self.trace,
         ])
     }
 
