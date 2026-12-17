@@ -1,44 +1,62 @@
-# Prep Pilot
+# Prep Pilot demo video
 
-A 1920x1080 @ 30 fps video made with [fframes](https://github.com/dmtrKovalenko/fframes),
-rendered with the Skia (Vulkan) backend.
+A 32.4 second social demo for Prep Pilot, built with
+[fframes](https://github.com/dmtrKovalenko/fframes) and rendered on the Skia
+Vulkan backend. 1920x1080 at 30 fps, seven scenes, hard cuts, no audio track.
 
-| file | what |
-| --- | --- |
-| `src/lib.rs` | the video: scenes, animation, audio map |
-| `src/main.rs` | the command line (`fframes::cli`) |
-| `build.rs` | lets the executable find the shared engine and Rust runtime |
-| `media/` | fonts, images and audio embedded into the binary |
+The visual system follows the app's "quiet cockpit": warm paper, ink, one
+clearance green, Fraunces for display type, Geist for copy and Geist Mono for
+instrument labels. Fonts are embedded from `media/`.
 
-## Work on it
+## Scenes
 
-Standalone projects enable incremental compilation for release builds. Use `--release`
-throughout editing so CPU rendering, scene code and GPU preparation keep release optimization.
-The first build warms the cache; subsequent edits reuse it. Keep Cargo features and the target
-directory consistent between checks. The profile uses 16 codegen units, the usual release
-count, instead of the larger incremental default. Existing workspace projects configure
-profiles in their workspace-root `Cargo.toml`.
+| # | Scene | Time | What it shows |
+|---|---|---|---|
+| 1 | `HookScene` | 0.00–3.70s | Brand mark, product line, attitude indicator |
+| 2 | `ContextScene` | 3.70–8.40s | Resume and JD scanned into a private knowledge base |
+| 3 | `CoachesScene` | 8.40–13.60s | Four specialist rounds, one live HR question |
+| 4 | `ScoreScene` | 13.60–18.40s | 8.4/10 scorecard, rubric bars, STAR chips, one fix |
+| 5 | `TailorScene` | 18.40–23.80s | Rewritten resume bullet and 11/14 ATS coverage |
+| 6 | `TraceScene` | 23.80–28.00s | Router → retrieval → HR coach with grounded context |
+| 7 | `CloseScene` | 28.00–32.40s | End card, stamp, flight path |
 
-If a frame panics, rerun the command with `RUST_BACKTRACE=1` to see the functions on the
-stack. Release builds carry no debug info, which keeps the binaries small and the links short.
+## Files
 
-On macOS and Linux with a dynamic C runtime, the default `dynamic-linking` feature lets
-Cargo reuse the linked fframes engine after a scene edit. For an executable you can move
-away from the build directory and Rust toolchain, build with
-`cargo build --release --no-default-features` to link the Rust libraries into the executable.
+- `src/lib.rs` — video definition and scene order
+- `src/theme.rs` — palette, type, brand mark, ring, plane, reveal helpers
+- `src/scenes/` — one file per scene
+- `src/main.rs` — fframes CLI and Skia renderer setup
+- `media/` — embedded font files
+
+## Build and render
+
+Requires Rust and ffmpeg development libraries. On Debian or Ubuntu:
 
 ```sh
-cargo run --release -- timeline                      # scenes, duration, audio tracks
-cargo run --release -- frame 1s,50%,end              # PNGs into frames/ and the problems found in them
-cargo run --release -- strip DataScene -n 8        # contact sheet, writes strip.png
-cargo run --release -- onion "ProductScene@0..ProductScene@1.5s"  # motion trail of an entrance, writes onion.png
-cargo run --release -- inspect                       # missing media/fonts, clipped text, panics in any frame
-cargo run --release -- render DataScene --draft    # a part of the video, half resolution, fast preset
-cargo run --release -- audio analyze --waveform w.png  # loudness (LUFS), peaks, silence per scene
-cargo run --release -- render                        # the final video, writes out.mp4
-cargo run --release -- preview                       # real-time GPU window with sound (space, h/l, j/k, q)
+sudo apt-get install -y yasm nasm ffmpeg libx264-dev libx265-dev libopus-dev \
+  libvpx-dev libclang-dev clang ninja-build
 ```
 
-Times accept frames (`120`), seconds (`3.2s`), `m:ss`, percentages (`50%`), scenes (`DataScene`,
-`#1`) and offsets inside scenes (`DataScene@1.5s`, `@50%`, `@end`). Add `--json` to any
-command for machine-readable output.
+`libasound2-dev` is only needed for the native preview player. This crate
+builds the player without its audio feature, so preview may be run with
+`--mute`.
+
+```sh
+cd demo-video
+cargo build --release
+
+./target/release/preppilot-demo timeline
+./target/release/preppilot-demo inspect --pops
+./target/release/preppilot-demo strip TailorScene -n 12
+./target/release/preppilot-demo render -o out.mp4
+```
+
+If the bundled ffmpeg links against a different libx264 ABI than the system
+provides, point `LIBRARY_PATH` and `LD_LIBRARY_PATH` at a matching libx264
+build before compiling and running.
+
+The final file is written to `out.mp4`. Check it with:
+
+```sh
+ffprobe -v error -show_entries stream=codec_type,width,height,nb_frames,duration out.mp4
+```

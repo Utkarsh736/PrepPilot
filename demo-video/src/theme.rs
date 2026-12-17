@@ -7,7 +7,6 @@ use fframes::{AnimateRuntimeInput, FFramesContext, FontQuery, FontStyle, Frame, 
 use std::sync::LazyLock;
 
 pub const PAPER: &str = "#faf9f6";
-pub const PANEL: &str = "#f5f4f1";
 pub const CARD: &str = "#ffffff";
 pub const INK: &str = "#262420";
 pub const MUTED: &str = "#67635a";
@@ -23,9 +22,6 @@ pub const TEAL: &str = "#00848b";
 pub const SERIF: &str = "Fraunces";
 pub const SANS: &str = "Geist";
 pub const MONO: &str = "Geist Mono";
-
-/// Time a scene spends fading out while the next one fades in.
-pub const OVERLAP: f32 = 0.35;
 
 pub static RISE: LazyLock<AnimationRuntime> =
     LazyLock::new(|| AnimationRuntime::new(0.75, &Easing::EaseOut));
@@ -65,18 +61,6 @@ pub fn reveal<'a>(
             </g>
         </g>
     )
-}
-
-/// Cross-fade envelope for the middle scenes.
-pub fn crossfade(t: f32, duration: f32) -> f32 {
-    let enter = (t / 0.26).clamp(0.0, 1.0);
-    let leave = ((duration - t) / OVERLAP).clamp(0.0, 1.0);
-    enter * leave
-}
-
-/// Fade-out only, for the opening scene.
-pub fn fade_out(t: f32, duration: f32) -> f32 {
-    ((duration - t) / OVERLAP).clamp(0.0, 1.0)
 }
 
 pub fn ease_out(x: f32) -> f32 {
