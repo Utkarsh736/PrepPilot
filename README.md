@@ -35,9 +35,10 @@ https://github.com/user-attachments/assets/c5050419-9d15-4a02-9bb9-96215a6b67b8
 ┌────────────────────────── Next.js 16 frontend (port 3000)
 │   Landing + workspace: chat, document upload, mode/model selectors,
 │   scorecards, agent pipeline trace
-│                    │  fetch /api/*  (or NEXT_PUBLIC_API_BASE)
+│                    │  fetch NEXT_PUBLIC_API_BASE/api/* (build-time; see Deployment)
 ▼
-┌────────────────────────── FastAPI backend (port 8000, uv-managed)
+┌────────────────────────── FastAPI backend (port 8000 internally, uv-managed;
+│                            its own public https:// host in production)
 │
 │   LangGraph pipeline:
 │
@@ -130,7 +131,9 @@ All settings are environment variables (see `backend/.env.example`):
 | `LLM_TEMPERATURE` | `0.7` | Sampling temperature for chat models |
 | `RAG_TOP_K` | `8` | Chunks retrieved per knowledge base query |
 | `DATA_DIR` | `backend/data` | Session JSON + Chroma persistence directory |
-| `APP_ENV` | `development` | `production` requires explicit CORS and marks cookies `Secure` |
+| `APP_ENV` | `development` | `production` requires explicit CORS, marks cookies `Secure`, and defaults the session cookie to `SameSite=None` (cross-site Vercel → API) |
+| `SESSION_COOKIE_SAMESITE` | `lax` dev / `none` prod | Session-cookie `SameSite`: `lax`, `strict`, or `none`; `none` always forces `Secure`. Set `lax` only for same-origin production |
+| `NEXT_PUBLIC_API_BASE` (frontend, build-time) | — | Public base URL of the FastAPI backend baked into the browser bundle; required for local dev and Vercel production (see Deployment) |
 | `LOG_FORMAT` | `text` | `json` emits structured request logs |
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` only behind a known proxy |
 | `CORS_ORIGINS` | local dev origins | Comma-separated origins; never `*` in production |
@@ -151,7 +154,10 @@ reported in `GET /api/health` and `GET /api/ready`.
 ### Sessions, guest limits, and bring-your-own-key
 
 `POST /api/sessions` creates a session and sets an HttpOnly `pp_session` cookie
-(`SameSite=Lax`, `Secure` in production). Only a SHA-256 hash of the random
+(`SameSite=Lax` in development; `SameSite=None; Secure` by default in
+production, configurable via `SESSION_COOKIE_SAMESITE` — the production default
+is what lets the cookie accompany cross-site fetches from a separately hosted
+frontend such as Vercel to this API; see Deployment). Only a SHA-256 hash of the random
 token is written to the session JSON. Browser clients send the cookie
 automatically; scripts can use `Authorization: Bearer <token>` instead. Every
 session-owned endpoint (`/api/sessions/{sid}`, `/api/documents/*`, `/api/chat`)
@@ -173,10 +179,20 @@ explicit and does not contain `*`. Credentials are enabled only for explicit
 origins.
 
 Open the app at `http://localhost:3000`. If you use `127.0.0.1` instead, use it
-for `NEXT_PUBLIC_API_BASE` too — the session cookie is `SameSite=Lax`, so
-mixing `127.0.0.1` and `localhost` drops the cookie and session-authenticated
-requests return 401. Next's LAN URL (`http://192.168.x.x:3000`) is not in the
-default allowlist; add it to `CORS_ORIGINS` in `backend/.env` if you need it.
+for `NEXT_PUBLIC_API_BASE` too — in development the session cookie is
+`SameSite=Lax`, so mixing `127.0.0.1` and `localhost` drops the cookie and
+session-authenticated requests return 401. Next's LAN URL
+(`http://192.168.x.x:3000`) is not in the default allowlist; add it to
+`CORS_ORIGINS` in `backend/.env` if you need it.
+
+CORS alone does not authenticate anything: the browser still has to *send*
+the session cookie, and `SameSite` decides whether it may. `Lax` cookies are
+withheld from cross-site requests (they only ride along on same-site requests
+and top-level GET navigations), so a frontend on one host fetching an API on
+another — the default Vercel + separate-API-host shape — gets `401` on every
+session-owned endpoint even with the origin allowlisted and
+`credentials: "include"`… unless the cookie is `SameSite=None; Secure`, which
+is the production default here. See Deployment below.
 
 ### Observability
 
@@ -192,6 +208,82 @@ route, status, latency, session hash, provider and fallback fields. Prompt
 context is wrapped in explicit `<untrusted_*>` blocks and closing delimiters
 inside uploaded content are escaped, so documents cannot end a context block
 and inject instructions.
+
+---
+
+## Deployment: Vercel frontend + separately hosted FastAPI backend
+
+The frontend and the API are different hosts in production, and both halves
+of that path must be configured explicitly:
+
+| Piece | Runs where | Public URL |
+|-------|------------|------------|
+| Frontend (Next.js) | Vercel — `next build`, no gateway in front of it | `https://<your-app>.vercel.app` |
+| Backend (FastAPI) | Any host/container that serves `backend/` on port 8000 (`backend/Dockerfile`, or `uv run uvicorn app.main:app --host 0.0.0.0 --port 8000`) behind HTTPS, with a persistent `DATA_DIR` volume for sessions/Chroma | `https://<your-api-host>` |
+
+### 1. Deploy the backend first and note its public URL
+
+Deploy `backend/` wherever you like (Render, Railway, Fly.io, a VPS, …) and
+confirm `https://<your-api-host>/api/health` returns `{"status": "ok", …}`.
+In the backend's environment (`backend/.env`, see `backend/.env.example`) set:
+
+```dotenv
+APP_ENV=production
+CORS_ORIGINS=https://<your-app>.vercel.app
+# No SESSION_COOKIE_SAMESITE needed: production defaults to `none`.
+```
+
+- `CORS_ORIGINS` is the exact Vercel origin — scheme + host, no trailing
+  slash or path, never `*` in production. Add preview deployment origins
+  explicitly if you want previews to call this backend.
+- The session cookie is the other half. A page on `*.vercel.app` fetching
+  `https://<your-api-host>` is a **cross-site** request, and browsers withhold
+  `SameSite=Lax` cookies from cross-site fetches. With `Lax`, session creation
+  would appear to work but `GET /api/sessions/{id}`, uploads, and chat would
+  then return `401` — even though CORS allows the origin. Production
+  therefore defaults to `SameSite=None` via `SESSION_COOKIE_SAMESITE`, with
+  `Secure` forced (browsers reject `None` without it). That is why the API
+  must be on **HTTPS**: an `http://` API URL would be blocked as mixed
+  content from the https page and could not carry the `Secure` cookie.
+  (`SameSite=None` gives up the browser's built-in CSRF protection that
+  `Lax` provides; set `SESSION_COOKIE_SAMESITE=lax` explicitly only if you
+  proxy the API same-origin behind the frontend host instead.)
+
+### 2. Point the Vercel build at that URL — at build time
+
+In the Vercel project: **Settings → Environment Variables**, add for the
+**Production** environment (and **Preview** if previews should use the real
+backend):
+
+```dotenv
+NEXT_PUBLIC_API_BASE=https://<your-api-host>
+```
+
+Bare origin, no trailing slash or path. Two consequences of how Next works:
+
+- **Build-time, not runtime.** `NEXT_PUBLIC_*` values are inlined into the
+  browser bundle when `next build` runs. Setting the variable after a deploy,
+  or changing it without redeploying, has no effect on the live site — always
+  **redeploy** after changing it (clearing the build cache if in doubt).
+- **Missing means broken, so the build fails.** Without the variable the
+  client falls back to the sandbox same-origin gateway
+  (`?XTransformPort=8000`), which does not exist on Vercel — every API call
+  would 404 against Vercel itself. `next.config.ts` therefore fails the
+  Vercel production build when `NEXT_PUBLIC_API_BASE` is unset, and warns if
+  it is an `http://` or `localhost` URL a visitor's browser cannot use. (A
+  self-hosted Docker frontend gets the same rule via
+  `--build-arg NEXT_PUBLIC_API_BASE=https://<your-api-host>`; see the
+  `Dockerfile`.)
+
+### Troubleshooting the split-host path
+
+| Symptom | Likely cause | Fix |
+|---------|--------------|-----|
+| Build fails with “NEXT_PUBLIC_API_BASE is not set” | Variable missing in the Vercel environment being built | Set it (Production/Preview) and redeploy |
+| API calls 404 from the deployed site | Stale bundle built before the variable was set, or wrong host | Redeploy after setting the variable; check `…/api/health` on that exact host |
+| Browser CORS error naming your Vercel origin | Origin not in the backend's `CORS_ORIGINS` | Add the exact `https://<your-app>.vercel.app` origin, restart backend |
+| Session created, then `401` on chat/uploads | Cookie not sent cross-site: backend not in production mode (`SameSite=Lax`), or API served over `http://` so the `Secure; SameSite=None` cookie is rejected | `APP_ENV=production` on the backend and an `https://` API URL in `NEXT_PUBLIC_API_BASE` |
+| Works on `localhost`, fails deployed | `NEXT_PUBLIC_API_BASE` still `http://localhost:8000` in the build | Set the public `https://` API URL in Vercel and redeploy |
 
 ---
 
