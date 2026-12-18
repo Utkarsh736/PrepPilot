@@ -1,5 +1,8 @@
 node_modules
 .next
+# Rust demo-video project and its (multi-GB) local build artifacts are not
+# part of the frontend image; tracked sources stay in git regardless.
+demo-video
 .git
 *.log
 .env

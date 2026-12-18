@@ -5,10 +5,17 @@ classification, answer scoring) while LangGraph orchestrates the agents and
 LangChain drives free-form generation. If DSPy or its LM backend cannot be
 configured (e.g. missing API key), every helper here returns ``None`` and the
 caller falls back to deterministic heuristics — the app never breaks.
+
+DSPy (and its litellm dependency tree) is imported lazily, on first use by a
+live-LM call: importing this module must stay cheap so Demo Mode and health
+checks on small free-tier instances don't pay DSPy's import cost at boot.
+``DSPY_AVAILABLE`` is therefore a spec lookup, not an import, and the
+signature classes are built on first access (module ``__getattr__``).
 """
 
 from __future__ import annotations
 
+import importlib.util
 import threading
 
 from app import observability
@@ -16,21 +23,43 @@ from app.config import settings
 
 _lock = threading.Lock()
 _lms: dict[str, object] = {}
-
-try:
-    import dspy
-
-    DSPY_AVAILABLE = True
-except Exception:  # pragma: no cover
-    dspy = None
-    DSPY_AVAILABLE = False
+_dspy_mod = None
+_dspy_loaded = False
+_signatures: dict[str, type] = {}
 
 
-# ---------------------------------------------------------------------------
-# Signatures
-# ---------------------------------------------------------------------------
+def _spec_available(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:  # pragma: no cover
+        return False
 
-if DSPY_AVAILABLE:
+
+DSPY_AVAILABLE = _spec_available("dspy")
+
+
+def _load_dspy():
+    """Import DSPy on first use and cache the module (or None on failure)."""
+    global _dspy_mod, _dspy_loaded
+    if _dspy_loaded:
+        return _dspy_mod
+    _dspy_loaded = True
+    try:
+        import dspy as _dspy
+
+        _dspy_mod = _dspy
+    except Exception:  # pragma: no cover
+        _dspy_mod = None
+    return _dspy_mod
+
+
+def _get_signatures() -> dict[str, type]:
+    """Build (once) and return the DSPy signature classes."""
+    if _signatures:
+        return _signatures
+    dspy = _load_dspy()
+    if dspy is None:
+        return {}
 
     class ClassifyIntent(dspy.Signature):
         """Route a user message inside an interview-prep assistant.
@@ -84,6 +113,23 @@ if DSPY_AVAILABLE:
         improvements: str = dspy.OutputField(desc="2-4 bullet-separated concrete improvements")
         model_answer: str = dspy.OutputField(desc="A strong 4-6 sentence sample answer")
 
+    _signatures["ClassifyIntent"] = ClassifyIntent
+    _signatures["ScoreAnswer"] = ScoreAnswer
+    return _signatures
+
+
+def __getattr__(name: str):
+    # Lazily expose the signature classes (and the dspy module) so tests and
+    # callers can use dspy_config.ClassifyIntent without paying the import
+    # cost at module load.
+    if name in ("ClassifyIntent", "ScoreAnswer"):
+        sigs = _get_signatures()
+        if name in sigs:
+            return sigs[name]
+    if name == "dspy":
+        return _load_dspy()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # ---------------------------------------------------------------------------
 # LM plumbing
@@ -93,6 +139,9 @@ if DSPY_AVAILABLE:
 def _build_lm(pid: str, key: str):
     """Construct one DSPy LM without touching the cache."""
     try:
+        dspy = _load_dspy()
+        if dspy is None:
+            return None
         if pid == "gemini":
             return dspy.LM(
                 f"gemini/{settings.providers['gemini'].model}",
@@ -159,13 +208,17 @@ def classify_intent(
     lm = get_dspy_lm(provider, api_key)
     if lm is None:
         return None
+    dspy = _load_dspy()
+    signature = _get_signatures().get("ClassifyIntent")
+    if dspy is None or signature is None:
+        return None
     from app.llm import resolve_provider
 
     pid = resolve_provider(provider, (api_key or "").strip() or None)
     model = settings.providers[pid].model if pid in settings.providers else pid
     try:
         with dspy.context(lm=lm):
-            predictor = dspy.ChainOfThought(ClassifyIntent)
+            predictor = dspy.ChainOfThought(signature)
             out = predictor(
                 user_message=user_message,
                 conversation_excerpt=conversation_excerpt[:2000],
@@ -203,13 +256,17 @@ def score_answer_dspy(
     lm = get_dspy_lm(provider, api_key)
     if lm is None:
         return None
+    dspy = _load_dspy()
+    signature = _get_signatures().get("ScoreAnswer")
+    if dspy is None or signature is None:
+        return None
     from app.llm import resolve_provider
 
     pid = resolve_provider(provider, (api_key or "").strip() or None)
     model = settings.providers[pid].model if pid in settings.providers else pid
     try:
         with dspy.context(lm=lm):
-            predictor = dspy.ChainOfThought(ScoreAnswer)
+            predictor = dspy.ChainOfThought(signature)
             out = predictor(
                 question=question[:1500],
                 answer=answer[:6000],
