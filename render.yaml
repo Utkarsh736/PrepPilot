@@ -27,6 +27,11 @@ services:
       # lets it accompany cross-site fetches from the Vercel frontend.
       - key: APP_ENV
         value: production
+      # Don't load the local embedding model on every cold start: the free
+      # service wakes constantly, and chat without documents never needs it.
+      # It loads lazily on the first upload/retrieval instead.
+      - key: EMBEDDING_PREWARM
+        value: "off"
       # Exact Vercel origin (scheme + host, no trailing slash), e.g.
       # https://prep-pilot-xyz.vercel.app — copy it from the Vercel project
       # dashboard. Render prompts for this value when creating the service.

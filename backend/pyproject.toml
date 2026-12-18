@@ -16,7 +16,7 @@ dependencies = [
     "langgraph>=0.2.60",
     "langchain>=0.3.14",
     "langchain-core>=0.3.29",
-    "langchain-community>=0.3.14",
+    "langchain-text-splitters>=0.3.0",
 
     # --- LLM providers (free tiers) ---
     "langchain-google-genai>=2.0.8",   # Gemini chat + embeddings (generous free tier)
