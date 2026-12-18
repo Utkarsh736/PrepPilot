@@ -135,12 +135,14 @@ All settings are environment variables (see `backend/.env.example`):
 | `SESSION_COOKIE_SAMESITE` | `lax` dev / `none` prod | Session-cookie `SameSite`: `lax`, `strict`, or `none`; `none` always forces `Secure`. Set `lax` only for same-origin production |
 | `NEXT_PUBLIC_API_BASE` (frontend, build-time) | — | Public base URL of the FastAPI backend baked into the browser bundle; required for local dev and Vercel production (see Deployment) |
 | `LOG_FORMAT` | `text` | `json` emits structured request logs |
-| `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` only behind a known proxy |
+| `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` only behind a known proxy (else every visitor shares the proxy's IP bucket) |
+| `TRUSTED_PROXY_HOPS` | `1` | Trusted proxies in front of the app; the client IP is taken that many entries from the end of `X-Forwarded-For` |
 | `CORS_ORIGINS` | local dev origins | Comma-separated origins; never `*` in production |
 | `MAX_UPLOAD_BYTES` | `8388608` | Per-file upload limit |
 | `MAX_DOCUMENTS_PER_SESSION` | `20` | Documents allowed per session |
 | `MAX_SESSION_UPLOAD_BYTES` | `33554432` | Total uploaded bytes per session |
-| `GUEST_CHAT_LIMIT` | `30` | Free chat turns before a visitor must supply a key |
+| `GUEST_CHAT_LIMIT` | `30` | Free chat turns per session before a visitor must supply a key (a demo guardrail — rotating sessions resets it) |
+| `GUEST_CHAT_IP_DAILY_LIMIT` | `100` | Server-funded (non-BYOK) chat turns per client IP per UTC day, shared across that IP's sessions; `0` disables |
 | `RATE_LIMIT_*_PER_MIN` | see `.env.example` | Per-IP limits for global, chat, upload and session creation |
 | `EMBEDDING_PROVIDER` | `gemini` | `gemini` uses `text-embedding-004` when a key exists |
 | `EMBEDDING_PREWARM` | `auto` | `auto` warms when cached, `always` downloads at startup, `off` stays lazy |
@@ -163,15 +165,23 @@ automatically; scripts can use `Authorization: Bearer <token>` instead. Every
 session-owned endpoint (`/api/sessions/{sid}`, `/api/documents/*`, `/api/chat`)
 returns `401` for a missing/invalid token and `404` for an unknown session.
 
-Free guest sessions include `GUEST_CHAT_LIMIT` chat turns. Visitors can paste
-their own provider key in the sidebar; the key is forwarded with the chat
-request (never stored server-side) and removes the guest cap. Demo Mode remains
-the zero-key fallback, so the whole product still works with a dummy/no API key.
+Free guest sessions include `GUEST_CHAT_LIMIT` chat turns. That per-session
+cap is a demo guardrail, not an abuse boundary — a guest can start a new
+session — so server-funded (non-BYOK) turns additionally draw on
+`GUEST_CHAT_IP_DAILY_LIMIT` per client IP per day, shared across that IP's
+sessions. Visitors can paste their own provider key in the sidebar; the key
+is forwarded with the chat request (never stored server-side), removes both
+guest caps by design (their provider pays), and remains subject to the
+per-minute IP rate limits. Demo Mode remains the zero-key fallback, so the
+whole product still works with a dummy/no API key.
 
 ### Abuse control and CORS
 
 Requests are token-bucket limited per client IP (global + chat/upload/session
 creation) and return `429` with `Retry-After` and `X-RateLimit-*` headers.
+The buckets (like the daily guest budget) are process-local: they reset on
+restart and are not shared between instances, so the supported deployment
+shape is a single instance — see Deployment.
 Uploads also enforce per-session document count and total byte quotas. In
 development CORS defaults to `http://localhost:3000` and
 `http://127.0.0.1:3000`; production refuses to start unless `CORS_ORIGINS` is
@@ -272,6 +282,41 @@ CORS_ORIGINS=https://<your-app>.vercel.app
   (`SameSite=None` gives up the browser's built-in CSRF protection that
   `Lax` provides; set `SESSION_COOKIE_SAMESITE=lax` explicitly only if you
   proxy the API same-origin behind the frontend host instead.)
+
+### Storage, client IPs, and abuse limits — the single-instance choice
+
+Sessions and Chroma data live under `DATA_DIR` on local disk, and the rate
+limiter + daily guest budget are process-local counters. That combination is
+a deliberate choice for the topology above: **one backend instance**, with
+`DATA_DIR` on a persistent volume if you want data to survive restarts (on
+Render that means a paid plan with a disk mounted at `/app/data`; the free
+plan's filesystem is ephemeral and sessions/uploads reset when the service
+restarts or redeploys). In production the backend logs a warning saying
+exactly this at startup. Running multiple instances is **not** supported
+with this storage: each would see only its own sessions, documents, and
+counters. Scaling out means moving sessions/Chroma to shared storage and
+the limiters to a shared store (e.g. Redis) — neither is needed at demo scale.
+
+Client IPs behind a proxy need one explicit decision. With
+`TRUST_PROXY=false` every visitor appears as the proxy's IP and shares a
+single rate-limit bucket; with it on, the client is taken
+`TRUSTED_PROXY_HOPS` entries from the end of `X-Forwarded-For` (each trusted
+proxy appends the address it saw; earlier entries are unverified claims a
+client could spoof). The Render blueprint sets `TRUST_PROXY=true` with
+`TRUSTED_PROXY_HOPS=1` for Render's single proxy layer — sanity-check it by
+creating sessions rapidly from two different networks (e.g. Wi-Fi and phone
+hotspot): if the second network is throttled by the first's traffic, the hop
+count doesn't match your host's proxy chain and buckets are being shared.
+On other hosts, set the hop count to however many trusted proxies front the
+app, and never enable `TRUST_PROXY` when the app is directly internet-facing.
+
+Abuse posture in one paragraph: per-minute per-IP buckets limit burst rate
+for everyone (including BYOK); the per-session guest cap is only a demo
+guardrail; and `GUEST_CHAT_IP_DAILY_LIMIT` caps what the deployment itself
+funds per IP per day across all of its sessions. Before exposing
+server-funded provider keys to broad traffic, lower that daily limit, set
+spending caps on the provider side as the durable boundary, and revisit the
+single-instance limits above.
 
 ### 2. Point the Vercel build at that URL — at build time
 

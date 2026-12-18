@@ -154,3 +154,26 @@ def test_development_cors_defaults_to_localhost(monkeypatch):
     monkeypatch.delenv("CORS_ORIGINS", raising=False)
     assert "http://localhost:3000" in cors_origins()
 
+
+def test_trusted_proxy_hops_parsing(monkeypatch):
+    from app.config import trusted_proxy_hops
+
+    monkeypatch.delenv("TRUSTED_PROXY_HOPS", raising=False)
+    assert trusted_proxy_hops() == 1
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "3")
+    assert trusted_proxy_hops() == 3
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "bogus")
+    assert trusted_proxy_hops() == 1
+
+
+def test_production_storage_warning_only_in_production(monkeypatch):
+    from app.config import production_storage_warning, settings
+
+    monkeypatch.setattr(settings, "app_env", "development")
+    assert production_storage_warning() is None
+    monkeypatch.setattr(settings, "app_env", "production")
+    warning = production_storage_warning()
+    assert warning is not None
+    assert "local disk" in warning
+    assert "single instance" in warning
+

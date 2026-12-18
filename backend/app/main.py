@@ -39,6 +39,7 @@ from app.config import (
     max_documents_per_session,
     max_session_upload_bytes,
     max_upload_bytes,
+    production_storage_warning,
     session_cookie_samesite,
     session_cookie_secure,
     settings,
@@ -75,6 +76,9 @@ async def lifespan(app: FastAPI):
         emb.get("cache_present"),
         cors_origins(),
     )
+    storage_warning = production_storage_warning()
+    if storage_warning:
+        log.warning(storage_warning)
     yield
     log.info("Prep Pilot backend shutting down")
 

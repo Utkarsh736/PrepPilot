@@ -1,5 +1,11 @@
 """Session persistence — one JSON file per session under data/sessions/.
 
+Storage is deliberately the local filesystem (``DATA_DIR``): the supported
+deployment is a single instance, optionally on a persistent volume. On
+ephemeral hosts the directory resets on restart/redeploy, and multiple
+instances would not see each other's sessions — see the Deployment section
+of the README before scaling out.
+
 A session holds:
 * chat history (user / assistant messages, with rich metadata),
 * document registry (mirrors what was ingested into Chroma),

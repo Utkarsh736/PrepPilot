@@ -249,6 +249,26 @@ def guest_chat_ip_daily_limit() -> int:
     return _int_env("GUEST_CHAT_IP_DAILY_LIMIT", 100, minimum=0)
 
 
+def production_storage_warning() -> str | None:
+    """Warn that production persistence is a single local directory.
+
+    Sessions and Chroma live under ``DATA_DIR`` on local disk. That is the
+    supported deployment shape for one instance with a persistent volume;
+    on ephemeral hosts (e.g. Render's free plan) the data resets on
+    restart/redeploy, and multiple instances would each see only their own
+    slice. Surfaced at startup so the choice is never silent.
+    """
+    if settings.app_env != "production":
+        return None
+    return (
+        f"sessions/Chroma persist to local disk at {settings.data_dir} — on an "
+        "ephemeral instance that data resets on restart/redeploy. Mount a "
+        "persistent volume there, and run a single instance: rate-limit and "
+        "guest-budget counters are process-local and storage is not shared "
+        "between instances."
+    )
+
+
 def trust_proxy() -> bool:
     return _bool("TRUST_PROXY", False)
 
