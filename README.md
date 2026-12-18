@@ -235,6 +235,44 @@ of that path must be configured explicitly:
 | Frontend (Next.js) | Vercel — `next build`, no gateway in front of it | `https://<your-app>.vercel.app` |
 | Backend (FastAPI) | Any host/container that serves `backend/` on port 8000 (`backend/Dockerfile`, or `uv run uvicorn app.main:app --host 0.0.0.0 --port 8000`) behind HTTPS, with a persistent `DATA_DIR` volume for sessions/Chroma | `https://<your-api-host>` |
 
+### Recipe at a glance
+
+1. **Deploy the backend** (§1 below) and note its exact public `https://` URL.
+2. **Verify it directly** (health, readiness, cookie — commands below).
+3. **Set the backend environment** (§1): `APP_ENV=production` and
+   `CORS_ORIGINS=https://<your-app>.vercel.app` are required; the proxy/IP
+   and retention settings in the table below are the deployment defaults.
+4. **Set the frontend build variable** (§2): `NEXT_PUBLIC_API_BASE` in Vercel
+   for **both Production and Preview** scopes (env vars are per-environment;
+   a Production-only variable fails every preview build by design).
+5. **Redeploy the frontend** — the variable is baked in at build time.
+6. **Smoke-test in a browser**: chat turn + document upload on the deployed
+   site, watching for `401` (cookie) or CORS errors in DevTools → Network.
+
+| Side | Variable | Required value / notes |
+|------|----------|------------------------|
+| Backend | `APP_ENV` | `production` (explicit CORS required, `Secure` + `SameSite=None` session cookie) |
+| Backend | `CORS_ORIGINS` | Exact frontend origin `https://<your-app>.vercel.app`, no trailing slash; add preview origins explicitly if previews should call it |
+| Backend | `TRUST_PROXY` / `TRUSTED_PROXY_HOPS` | `true` / `1` behind a single-proxy host (Render blueprint default); count your proxies elsewhere |
+| Backend | `GUEST_CHAT_IP_DAILY_LIMIT` | Daily server-funded chat budget per IP (default `100`) |
+| Backend | `SESSION_RETENTION_DAYS` | Idle-session lifetime before sweep deletion (default `7`) |
+| Backend | `DATA_DIR` | Where sessions/Chroma persist; mount a persistent volume here if data must survive restarts |
+| Backend | `GOOGLE_API_KEY` (or Groq/OpenRouter) | Optional secret — backend host only; without one the API runs in Demo Mode |
+| Frontend (Vercel) | `NEXT_PUBLIC_API_BASE` | `https://<your-api-host>` — public by design, build-time only; set for Production **and** Preview |
+
+Health, readiness, and cookie checks against the deployed backend:
+
+```bash
+curl -f https://<your-api-host>/api/health    # liveness: status/provider/embeddings snapshot
+curl -f https://<your-api-host>/api/ready     # readiness: storage/Chroma/embeddings (add ?deep=true for a live provider call)
+# Session cookie must be SameSite=none + Secure in production, or browsers
+# will withhold it from cross-site calls and chat/uploads return 401:
+curl -si -X POST https://<your-api-host>/api/sessions \
+  -H "Origin: https://<your-app>.vercel.app" | grep -i set-cookie
+# → set-cookie: pp_session=…; HttpOnly; Path=/; SameSite=none; Secure
+#   plus access-control-allow-origin echoing your exact Vercel origin
+```
+
 ### 1. Deploy the backend first and note its public URL
 
 Deploy `backend/` wherever you like (Render, Railway, Fly.io, a VPS, …) and
@@ -326,11 +364,44 @@ server-funded provider keys to broad traffic, lower that daily limit, set
 spending caps on the provider side as the durable boundary, and revisit the
 single-instance limits above.
 
+### Operations: stale sessions and Chroma cleanup
+
+The retention sweep (above) runs automatically at startup and then hourly,
+deleting expired session JSON files *and* their `sess-*` Chroma collections,
+plus any orphan `sess-*` collections whose session file is already gone
+(leftovers from manual file deletions or failed cleanups). To run it on
+demand against a checkout/container where `backend/data` lives, and see
+what it did:
+
+```bash
+cd backend
+uv run python -m app.rag.retention
+# → {"expired": N, "deleted": N, "orphans_deleted": N, "errors": N}
+# Shorten the window for one run only:
+SESSION_RETENTION_DAYS=1 uv run python -m app.rag.retention
+```
+
+Inventory checks before/after:
+
+```bash
+ls backend/data/sessions/*.json 2>/dev/null | wc -l   # live session files
+du -sh backend/data/chroma                            # vector store size
+```
+
+To delete one session immediately (rather than waiting for the sweep):
+the UI's **New chat** deletes the previous session server-side; via the API,
+`DELETE /api/sessions/{id}` with the session cookie (browser) or
+`Authorization: Bearer <token>` removes both its JSON and its Chroma
+collection. If you delete session files by hand, don't stop there — the
+next sweep's orphan pass removes the matching `sess-*` collection, or run
+the sweep command above right away.
+
 ### 2. Point the Vercel build at that URL — at build time
 
-In the Vercel project: **Settings → Environment Variables**, add for the
-**Production** environment (and **Preview** if previews should use the real
-backend):
+In the Vercel project: **Settings → Environment Variables**, add the variable
+scoped to **Production and Preview** (tick both environments on the same
+variable — scopes are per-environment, so a Production-only variable fails
+every preview build with the error in the troubleshooting table):
 
 ```dotenv
 NEXT_PUBLIC_API_BASE=https://<your-api-host>
@@ -356,7 +427,7 @@ Bare origin, no trailing slash or path. Two consequences of how Next works:
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
-| Build fails with “NEXT_PUBLIC_API_BASE is not set” | Variable missing in the Vercel environment being built | Set it (Production/Preview) and redeploy |
+| Build fails with “NEXT_PUBLIC_API_BASE is not set” | Variable missing for that Vercel environment scope (Production-only variables don't cover Preview builds) | Add the Preview scope to the same variable and redeploy |
 | API calls 404 from the deployed site | Stale bundle built before the variable was set, or wrong host | Redeploy after setting the variable; check `…/api/health` on that exact host |
 | Browser CORS error naming your Vercel origin | Origin not in the backend's `CORS_ORIGINS` | Add the exact `https://<your-app>.vercel.app` origin, restart backend |
 | Session created, then `401` on chat/uploads | Cookie not sent cross-site: backend not in production mode (`SameSite=Lax`), or API served over `http://` so the `Secure; SameSite=None` cookie is rejected | `APP_ENV=production` on the backend and an `https://` API URL in `NEXT_PUBLIC_API_BASE` |

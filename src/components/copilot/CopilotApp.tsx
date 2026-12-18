@@ -24,6 +24,39 @@ import type {
 import { ChatArea } from "./ChatArea";
 import { Sidebar } from "./Sidebar";
 
+/** True when the bundle was built pointing at a hosted backend (vs local dev). */
+const HOSTED_API = Boolean(process.env.NEXT_PUBLIC_API_BASE?.trim());
+
+/**
+ * Turn an API/network failure into a message that names the actual likely
+ * cause instead of always implying the backend is down: 401/404 is the
+ * session, 429 is rate/guest limiting, 5xx is a server/provider problem,
+ * and a thrown fetch error is reachability (sleeping free-tier backend
+ * when hosted, not running locally in dev).
+ */
+function friendlyErrorMessage(error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  if (isApiError(error)) {
+    if (error.status === 401 || error.status === 404) {
+      return `**Session expired** — the backend no longer recognizes this chat session (${detail}). Please start a new chat and I'll pick it up from there.`;
+    }
+    if (error.status === 429) {
+      const wait =
+        error.retryAfter && !/retry in/i.test(detail)
+          ? ` Please wait about ${error.retryAfter}s and try again.`
+          : "";
+      return `**Too many requests** — ${detail.replace(/\.*\s*$/, "")}.${wait}`;
+    }
+    if (error.status >= 500) {
+      return `**Backend error** — the server ran into a problem processing that message (it isn't your connection). Please try again in a moment. (${detail})`;
+    }
+    return `**Request failed (${error.status})** — ${detail}.`;
+  }
+  return HOSTED_API
+    ? `**Couldn't reach the backend** — the hosted API didn't respond. On the free tier it may be waking from sleep (up to a minute): wait a moment and try again. (${detail})`
+    : `**Couldn't reach the backend** — is it running locally on port 8000? Start it with \`cd backend && uv run uvicorn app.main:app --port 8000\`, then try again. (${detail})`;
+}
+
 const LS_SESSION = "pp_session_id";
 const LS_MODE = "pp_mode";
 const LS_PROVIDER = "pp_provider";
@@ -202,7 +235,7 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
           {
             id: `err-${Date.now()}`,
             role: "assistant",
-            content: `⚠️ **Backend error** — ${String((e as Error).message)}\n\nIs the Python backend running on port 8000? See the setup note in the sidebar.`,
+            content: `⚠️ ${friendlyErrorMessage(e)}`,
             ts: Date.now(),
           },
         ]);
@@ -352,9 +385,17 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
               (recommended),{" "}
               <code className="rounded bg-amber-100 px-1 font-mono">GROQ_API_KEY</code> or{" "}
               <code className="rounded bg-amber-100 px-1 font-mono">OPENROUTER_API_KEY</code>{" "}
-              to{" "}
-              <code className="rounded bg-amber-100 px-1 font-mono">backend/.env</code>{" "}
-              and restart the backend.
+              {HOSTED_API ? (
+                <>
+                  to the backend host&apos;s environment (e.g. Render → Environment),
+                  which redeploys it.
+                </>
+              ) : (
+                <>
+                  to <code className="rounded bg-amber-100 px-1 font-mono">backend/.env</code>{" "}
+                  and restart the backend.
+                </>
+              )}
             </p>
             <button
               onClick={() => setBannerDismissed(true)}
@@ -370,10 +411,20 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
           <div className="flex items-start gap-2.5 border-b border-red-200 bg-red-50 px-4 py-2.5 text-xs leading-relaxed text-red-900">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
             <p className="min-w-0 flex-1">
-              Can&apos;t reach the Python backend on port 8000. Start it with{" "}
-              <code className="rounded bg-red-100 px-1 font-mono">
-                cd backend && uv run uvicorn app.main:app --port 8000
-              </code>
+              {HOSTED_API ? (
+                <>
+                  Can&apos;t reach the hosted backend right now. On the free tier it
+                  may be waking from sleep — wait up to a minute, then reload. If it
+                  stays down, check the backend service in your Render dashboard.
+                </>
+              ) : (
+                <>
+                  Can&apos;t reach the Python backend on port 8000. Start it with{" "}
+                  <code className="rounded bg-red-100 px-1 font-mono">
+                    cd backend && uv run uvicorn app.main:app --port 8000
+                  </code>
+                </>
+              )}
             </p>
           </div>
         )}
