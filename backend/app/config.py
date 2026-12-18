@@ -241,6 +241,18 @@ def trust_proxy() -> bool:
     return _bool("TRUST_PROXY", False)
 
 
+def trusted_proxy_hops() -> int:
+    """Number of trusted proxies between the internet and this app.
+
+    Only used when ``TRUST_PROXY=true``. Each proxy appends the address it
+    received the connection from to ``X-Forwarded-For``, so the real client
+    is the entry just before the last ``hops`` entries — anything earlier
+    may be client-supplied spoofing. ``1`` matches hosts with a single
+    proxy layer (e.g. Render); count every trusted hop on other hosts.
+    """
+    return _int_env("TRUSTED_PROXY_HOPS", 1, minimum=1)
+
+
 def rate_limits() -> dict[str, int]:
     """Requests per minute per client IP. Zero disables a bucket."""
     return {

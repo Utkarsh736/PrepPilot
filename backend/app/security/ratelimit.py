@@ -1,12 +1,17 @@
 """Per-IP token-bucket rate limiting.
 
-Buckets are process-local and keyed by scope + client IP. ``X-Forwarded-For``
-is only honored when ``TRUST_PROXY=true`` so a direct client cannot spoof its
-address. Every rejected request is counted in the metrics registry.
+Buckets are process-local and keyed by scope + client IP: they reset on
+restart and are not shared between instances, which suits the supported
+single-instance deployment (see the Deployment section of the README).
+``X-Forwarded-For`` is only honored when ``TRUST_PROXY=true``, and then the
+client is taken ``TRUSTED_PROXY_HOPS`` entries from the end of the chain —
+earlier entries may be client-supplied spoofing. Every rejected request is
+counted in the metrics registry.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import threading
 import time
@@ -17,7 +22,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from app import observability
-from app.config import rate_limits, trust_proxy
+from app.config import rate_limits, trust_proxy, trusted_proxy_hops
 
 # Operational endpoints must stay reachable even when a client is throttled.
 _SKIP_PATHS = {"/api/health", "/api/ready", "/api/metrics"}
@@ -128,11 +133,32 @@ class RateLimiter:
 
 
 def client_ip(request: Request) -> str:
-    if trust_proxy():
-        forwarded = request.headers.get("x-forwarded-for", "")
-        if forwarded:
-            return forwarded.split(",")[0].strip() or "unknown"
-    return request.client.host if request.client else "unknown"
+    """Identify the originating client for rate-limit buckets.
+
+    Without ``TRUST_PROXY`` the direct peer address is used (behind a proxy
+    that means every visitor shares the proxy's bucket). With it, the client
+    is the ``X-Forwarded-For`` entry just before the last
+    ``TRUSTED_PROXY_HOPS`` entries: each trusted proxy appends the address it
+    saw, so entries after the client are proxy addresses and entries before
+    it are unverified client-supplied claims. An unparseable candidate falls
+    back to the direct peer rather than trusting a spoofed string.
+    """
+    remote = request.client.host if request.client else "unknown"
+    if not trust_proxy():
+        return remote
+    entries = [
+        entry.strip()
+        for entry in request.headers.get("x-forwarded-for", "").split(",")
+        if entry.strip()
+    ]
+    if not entries:
+        return remote
+    candidate = entries[max(0, len(entries) - trusted_proxy_hops())]
+    try:
+        ipaddress.ip_address(candidate)
+    except ValueError:
+        return remote
+    return candidate
 
 
 def scope_for_request(method: str, path: str) -> str:
