@@ -40,6 +40,7 @@ from app.config import (
     max_session_upload_bytes,
     max_upload_bytes,
     production_storage_warning,
+    retention_cleanup_interval_seconds,
     session_cookie_samesite,
     session_cookie_secure,
     settings,
@@ -48,6 +49,7 @@ from app.llm import get_llm, llm_info, resolve_provider_info
 from app.observability import RequestContextMiddleware
 from app.rag import sessions as sess
 from app.rag.parser import ParseError, parse_pasted_text, parse_upload
+from app.rag.retention import purge_expired_sessions
 from app.rag.store import (
     ChunkLimitError,
     VectorStore,
@@ -59,6 +61,17 @@ from app.security.ratelimit import RateLimitMiddleware, client_ip, guest_ip_budg
 
 observability.configure_logging()
 log = logging.getLogger("preppilot")
+
+
+async def _retention_loop() -> None:
+    """Periodic retention sweep (see app.rag.retention). Runs in a thread
+    via to_thread so Chroma/filesystem work never blocks the event loop."""
+    while True:
+        try:
+            await asyncio.to_thread(purge_expired_sessions)
+        except Exception:
+            log.exception("retention sweep failed")
+        await asyncio.sleep(retention_cleanup_interval_seconds())
 
 
 @asynccontextmanager
@@ -80,7 +93,11 @@ async def lifespan(app: FastAPI):
     storage_warning = production_storage_warning()
     if storage_warning:
         log.warning(storage_warning)
-    yield
+    retention_task = asyncio.create_task(_retention_loop())
+    try:
+        yield
+    finally:
+        retention_task.cancel()
     log.info("Prep Pilot backend shutting down")
 
 
