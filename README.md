@@ -138,9 +138,13 @@ All settings are environment variables (see `backend/.env.example`):
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` only behind a known proxy (else every visitor shares the proxy's IP bucket) |
 | `TRUSTED_PROXY_HOPS` | `1` | Trusted proxies in front of the app; the client IP is taken that many entries from the end of `X-Forwarded-For` |
 | `CORS_ORIGINS` | local dev origins | Comma-separated origins; never `*` in production |
-| `MAX_UPLOAD_BYTES` | `8388608` | Per-file upload limit |
+| `MAX_UPLOAD_BYTES` | `8388608` | Per-file upload limit (enforced while streaming the body in) |
 | `MAX_DOCUMENTS_PER_SESSION` | `20` | Documents allowed per session |
 | `MAX_SESSION_UPLOAD_BYTES` | `33554432` | Total uploaded bytes per session |
+| `MAX_DOCUMENT_PAGES` | `100` | Maximum PDF pages examined per document |
+| `MAX_PARSED_TEXT_CHARS` | `1000000` | Maximum extracted text per document |
+| `MAX_CHUNKS_PER_DOCUMENT` | `1000` | Maximum embedding chunks per document |
+| `SESSION_RETENTION_DAYS` | `7` | Delete idle sessions (JSON + Chroma) after this many days; `0` disables |
 | `GUEST_CHAT_LIMIT` | `30` | Free chat turns per session before a visitor must supply a key (a demo guardrail — rotating sessions resets it) |
 | `GUEST_CHAT_IP_DAILY_LIMIT` | `100` | Server-funded (non-BYOK) chat turns per client IP per UTC day, shared across that IP's sessions; `0` disables |
 | `RATE_LIMIT_*_PER_MIN` | see `.env.example` | Per-IP limits for global, chat, upload and session creation |
@@ -292,7 +296,11 @@ a deliberate choice for the topology above: **one backend instance**, with
 Render that means a paid plan with a disk mounted at `/app/data`; the free
 plan's filesystem is ephemeral and sessions/uploads reset when the service
 restarts or redeploys). In production the backend logs a warning saying
-exactly this at startup. Running multiple instances is **not** supported
+exactly this at startup. Stored guest data has a bounded lifetime either
+way: sessions idle longer than `SESSION_RETENTION_DAYS` (default 7) are
+deleted — session JSON and Chroma collection — by a periodic sweep, and
+starting a new chat in the UI deletes the previous session immediately.
+Running multiple instances is **not** supported
 with this storage: each would see only its own sessions, documents, and
 counters. Scaling out means moving sessions/Chroma to shared storage and
 the limiters to a shared store (e.g. Redis) — neither is needed at demo scale.

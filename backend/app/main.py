@@ -40,6 +40,7 @@ from app.config import (
     max_session_upload_bytes,
     max_upload_bytes,
     production_storage_warning,
+    retention_cleanup_interval_seconds,
     session_cookie_samesite,
     session_cookie_secure,
     settings,
@@ -48,7 +49,9 @@ from app.llm import get_llm, llm_info, resolve_provider_info
 from app.observability import RequestContextMiddleware
 from app.rag import sessions as sess
 from app.rag.parser import ParseError, parse_pasted_text, parse_upload
+from app.rag.retention import purge_expired_sessions
 from app.rag.store import (
+    ChunkLimitError,
     VectorStore,
     embedding_info,
     embedding_status_info,
@@ -58,6 +61,17 @@ from app.security.ratelimit import RateLimitMiddleware, client_ip, guest_ip_budg
 
 observability.configure_logging()
 log = logging.getLogger("preppilot")
+
+
+async def _retention_loop() -> None:
+    """Periodic retention sweep (see app.rag.retention). Runs in a thread
+    via to_thread so Chroma/filesystem work never blocks the event loop."""
+    while True:
+        try:
+            await asyncio.to_thread(purge_expired_sessions)
+        except Exception:
+            log.exception("retention sweep failed")
+        await asyncio.sleep(retention_cleanup_interval_seconds())
 
 
 @asynccontextmanager
@@ -79,7 +93,11 @@ async def lifespan(app: FastAPI):
     storage_warning = production_storage_warning()
     if storage_warning:
         log.warning(storage_warning)
-    yield
+    retention_task = asyncio.create_task(_retention_loop())
+    try:
+        yield
+    finally:
+        retention_task.cancel()
     log.info("Prep Pilot backend shutting down")
 
 
@@ -380,6 +398,23 @@ def _session_view(s: dict) -> dict:
 # =====================================================================
 
 
+async def _read_upload_bounded(file: UploadFile, limit: int) -> bytes:
+    """Read an upload in chunks, aborting the moment the configured byte
+    limit is exceeded — memory stays bounded by ``limit`` (+ one chunk)
+    instead of however large a body the client chooses to send."""
+    parts: list[bytes] = []
+    total = 0
+    while chunk := await file.read(1024 * 1024):
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(
+                413,
+                f"File too large. Maximum is {limit} bytes.",
+            )
+        parts.append(chunk)
+    return b"".join(parts)
+
+
 @app.post("/api/documents/upload")
 async def upload_document(
     request: Request,
@@ -394,19 +429,14 @@ async def upload_document(
     if file is None or not file.filename:
         raise HTTPException(400, "No file provided (send multipart 'file' or use /api/documents/text)")
 
-    data = await file.read()
-    limit = max_upload_bytes()
-    if len(data) > limit:
-        raise HTTPException(
-            413,
-            f"File too large ({len(data)} bytes). Maximum is {limit} bytes.",
-        )
+    data = await _read_upload_bounded(file, max_upload_bytes())
     try:
-        parsed = parse_upload(file.filename, data)
+        # Parsing is CPU-heavy; keep it off the event loop.
+        parsed = await asyncio.to_thread(parse_upload, file.filename, data)
     except ParseError as e:
         raise HTTPException(422, str(e))
 
-    return await _ingest(session, doc_type, file.filename, parsed, len(data))
+    return await asyncio.to_thread(_ingest, session, doc_type, file.filename, parsed, len(data))
 
 
 @app.post("/api/documents/text")
@@ -415,13 +445,14 @@ async def upload_text_document(req: TextDocumentRequest, request: Request):
     if req.doc_type not in DOC_TYPES:
         raise HTTPException(400, f"doc_type must be one of {DOC_TYPES}")
     try:
-        parsed = parse_pasted_text(req.text)
+        parsed = await asyncio.to_thread(parse_pasted_text, req.text)
     except ParseError as e:
         raise HTTPException(422, str(e))
     name = req.name or "pasted-text"
     if "." not in name:
         name += ".txt"
-    return await _ingest(
+    return await asyncio.to_thread(
+        _ingest,
         session,
         req.doc_type,
         name,
@@ -430,7 +461,9 @@ async def upload_text_document(req: TextDocumentRequest, request: Request):
     )
 
 
-async def _ingest(session: dict, doc_type: str, filename: str, parsed, size_bytes: int) -> dict:
+def _ingest(session: dict, doc_type: str, filename: str, parsed, size_bytes: int) -> dict:
+    """Ingest parsed text into Chroma. Synchronous (embedding + disk I/O);
+    callers run it via ``asyncio.to_thread`` off the event loop."""
     doc_limit = max_documents_per_session()
     if len(session.get("documents", [])) >= doc_limit:
         raise HTTPException(
@@ -449,7 +482,10 @@ async def _ingest(session: dict, doc_type: str, filename: str, parsed, size_byte
     store = VectorStore(session["session_id"])
     t0 = time.time()
 
-    result = store.add_document(parsed.text, doc_type, filename)
+    try:
+        result = store.add_document(parsed.text, doc_type, filename)
+    except ChunkLimitError as e:
+        raise HTTPException(413, str(e)) from e
 
     doc_record = {
         "doc_id": result.doc_id,

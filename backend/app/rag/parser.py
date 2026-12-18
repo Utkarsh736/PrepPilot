@@ -11,7 +11,9 @@ import io
 import re
 from dataclasses import dataclass
 
-MAX_FILE_BYTES = 15 * 1024 * 1024  # 15 MB
+from app.config import max_document_pages, max_parsed_text_chars
+
+MAX_FILE_BYTES = 15 * 1024 * 1024  # 15 MB hard ceiling; endpoint enforces MAX_UPLOAD_BYTES first
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".markdown"}
 
@@ -27,6 +29,18 @@ class ParsedDocument:
 
 class ParseError(ValueError):
     pass
+
+
+def _check_text_size(text: str) -> None:
+    """Reject extracted text past the configured cap (bounds downstream
+    chunking/embedding work, including decompression-bomb style inputs
+    whose extracted text dwarfs the compressed upload)."""
+    limit = max_parsed_text_chars()
+    if len(text) > limit:
+        raise ParseError(
+            f"Extracted text is too large ({len(text)} characters, maximum is {limit}). "
+            "Split the document into smaller uploads."
+        )
 
 
 def _normalize(text: str) -> str:
@@ -52,12 +66,28 @@ def parse_pdf(data: bytes) -> ParsedDocument:
                 raise ParseError(
                     "This PDF is password-protected. Please remove the password and re-upload."
                 ) from e
+        page_count = len(reader.pages)
+        page_limit = max_document_pages()
+        if page_count > page_limit:
+            raise ParseError(
+                f"This PDF has {page_count} pages; the maximum is {page_limit}. "
+                "Upload the relevant pages as a smaller document."
+            )
         pages_text = []
-        for i, page in enumerate(reader.pages):
+        extracted_chars = 0
+        char_limit = max_parsed_text_chars()
+        for page in reader.pages:
             try:
-                pages_text.append(page.extract_text() or "")
+                page_text = page.extract_text() or ""
             except Exception:
-                pages_text.append("")
+                page_text = ""
+            extracted_chars += len(page_text)
+            if extracted_chars > char_limit:
+                raise ParseError(
+                    f"Extracted text is too large (maximum is {char_limit} characters). "
+                    "Split the document into smaller uploads."
+                )
+            pages_text.append(page_text)
         text = "\n\n".join(pages_text)
     except ParseError:
         raise
@@ -66,6 +96,7 @@ def parse_pdf(data: bytes) -> ParsedDocument:
 
     warning = ""
     clean = _normalize(text)
+    _check_text_size(clean)
     if len(clean) < 40:
         warning = (
             "Very little text could be extracted — this PDF may be a scan/image. "
@@ -73,7 +104,7 @@ def parse_pdf(data: bytes) -> ParsedDocument:
         )
     return ParsedDocument(
         text=clean,
-        pages=len(reader.pages),
+        pages=page_count,
         word_count=len(clean.split()),
         parser="pypdf",
         warning=warning,
@@ -93,12 +124,15 @@ def parse_docx(data: bytes) -> ParsedDocument:
                 if cells:
                     parts.append(" | ".join(cells))
         clean = _normalize("\n".join(parts))
+        _check_text_size(clean)
         return ParsedDocument(
             text=clean,
             pages=1,
             word_count=len(clean.split()),
             parser="python-docx",
         )
+    except ParseError:
+        raise
     except Exception as e:
         raise ParseError(f"Could not read DOCX: {e}") from e
 
@@ -109,6 +143,7 @@ def parse_plain(data: bytes) -> ParsedDocument:
     except Exception as e:  # pragma: no cover
         raise ParseError(f"Could not decode text file: {e}") from e
     clean = _normalize(text)
+    _check_text_size(clean)
     return ParsedDocument(
         text=clean,
         pages=1,
@@ -144,6 +179,7 @@ def parse_upload(filename: str, data: bytes) -> ParsedDocument:
 
 def parse_pasted_text(text: str) -> ParsedDocument:
     clean = _normalize(text or "")
+    _check_text_size(clean)
     if len(clean) < 20:
         raise ParseError("Pasted text is too short to be useful")
     return ParsedDocument(

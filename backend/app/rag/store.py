@@ -21,7 +21,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.config import settings
+from app.config import max_chunks_per_document, settings
 
 # Chroma/langchain imports happen lazily inside VectorStore/_get_splitter:
 # importing this module (health checks, demo chat with no documents) must not
@@ -212,6 +212,10 @@ def extract_keywords(text: str, limit: int = 25) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+class ChunkLimitError(ValueError):
+    """A document would produce more embedding chunks than allowed."""
+
+
 @dataclass
 class StoredChunk:
     doc_id: str
@@ -255,6 +259,12 @@ class VectorStore:
         chunks = _get_splitter().split_text(text)
         if not chunks:
             chunks = [text[:900]]
+        chunk_limit = max_chunks_per_document()
+        if len(chunks) > chunk_limit:
+            raise ChunkLimitError(
+                f"This document would create {len(chunks)} knowledge-base chunks; "
+                f"the maximum is {chunk_limit}. Upload a shorter excerpt."
+            )
 
         metadatas = [
             {

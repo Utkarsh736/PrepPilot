@@ -5,6 +5,7 @@ import { AlertTriangle, KeyRound, PanelLeft, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   createSession,
+  deleteSession,
   getHealth,
   getModels,
   getSession,
@@ -125,6 +126,15 @@ export function CopilotApp({ onExit }: { onExit: () => void }) {
 
   const handleNewChat = async () => {
     try {
+      // Delete the previous session's stored data (chat + documents) instead
+      // of leaving it to age out under the retention policy.
+      if (sessionId) {
+        try {
+          await deleteSession(sessionId);
+        } catch {
+          /* stale session already gone — starting fresh anyway */
+        }
+      }
       const view = await createSession();
       localStorage.setItem(LS_SESSION, view.session_id);
       applySession(view);

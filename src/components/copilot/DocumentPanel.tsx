@@ -236,6 +236,13 @@ export function DocumentPanel({ sessionId, documents, flags, onUploaded, onDelet
         />
       </div>
 
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        Uploaded documents, chat history, and this session are stored on the
+        server to power coaching, and are automatically deleted after 7 days
+        of inactivity (or sooner when you start a new chat). Please avoid
+        uploading anything you&apos;re not comfortable storing for that period.
+      </p>
+
       {/* doc list */}
       {documents.length > 0 && (
         <div className="pp-scroll max-h-72 space-y-1.5 overflow-y-auto pr-1">
