@@ -61,7 +61,9 @@ log = logging.getLogger("preppilot")
 async def lifespan(app: FastAPI):
     mode = "AI providers active" if settings.any_key_configured else "DEMO MODE (no API keys)"
     prewarm_local_embeddings()
-    emb = embedding_info()
+    # Status-only snapshot: logging must not initialize the embedding
+    # backend (prewarm=off should boot without touching Chroma/ONNX).
+    emb = embedding_status_info()
     log.info(
         "Prep Pilot backend up — %s | default=%s | embeddings=%s (%s, cache=%s) | cors=%s",
         mode,

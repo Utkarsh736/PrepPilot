@@ -21,16 +21,25 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from langchain_chroma import Chroma
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-
 from app.config import settings
 
-_splitter = RecursiveCharacterTextSplitter(
-    chunk_size=900,
-    chunk_overlap=120,
-    separators=["\n\n", "\n", "• ", "- ", "|", ". ", " ", ""],
-)
+# Chroma/langchain imports happen lazily inside VectorStore/_get_splitter:
+# importing this module (health checks, demo chat with no documents) must not
+# drag chromadb into RAM on small free-tier instances.
+_splitter = None
+
+
+def _get_splitter():
+    global _splitter
+    if _splitter is None:
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+        _splitter = RecursiveCharacterTextSplitter(
+            chunk_size=900,
+            chunk_overlap=120,
+            separators=["\n\n", "\n", "• ", "- ", "|", ". ", " ", ""],
+        )
+    return _splitter
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +231,8 @@ class VectorStore:
     """Thin wrapper around a per-session Chroma collection."""
 
     def __init__(self, session_id: str):
+        from langchain_chroma import Chroma
+
         safe = re.sub(r"[^a-zA-Z0-9_-]", "-", session_id)[:60]
         self.collection_name = f"sess-{safe}"
         emb, _name = _get_embedding_function()
@@ -241,7 +252,7 @@ class VectorStore:
         doc_id: str | None = None,
     ) -> AddResult:
         doc_id = doc_id or uuid.uuid4().hex[:12]
-        chunks = _splitter.split_text(text)
+        chunks = _get_splitter().split_text(text)
         if not chunks:
             chunks = [text[:900]]
 
