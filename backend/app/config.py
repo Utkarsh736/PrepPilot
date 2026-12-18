@@ -232,6 +232,31 @@ def max_session_upload_bytes() -> int:
     return _int_env("MAX_SESSION_UPLOAD_BYTES", 32 * 1024 * 1024, minimum=1024)
 
 
+def max_document_pages() -> int:
+    """Maximum PDF pages examined during parsing (pathological-PDF guard)."""
+    return _int_env("MAX_DOCUMENT_PAGES", 100, minimum=1)
+
+
+def max_parsed_text_chars() -> int:
+    """Maximum extracted text characters accepted from one document."""
+    return _int_env("MAX_PARSED_TEXT_CHARS", 1_000_000, minimum=1024)
+
+
+def max_chunks_per_document() -> int:
+    """Maximum embedded chunks per document (bounds embedding work)."""
+    return _int_env("MAX_CHUNKS_PER_DOCUMENT", 1000, minimum=1)
+
+
+def session_retention_seconds() -> int:
+    """Idle lifetime of a stored session before the retention sweep deletes
+    it (session JSON + Chroma collection). ``0`` disables the sweep."""
+    return _int_env("SESSION_RETENTION_DAYS", 7, minimum=0) * 24 * 3600
+
+
+def retention_cleanup_interval_seconds() -> int:
+    return _int_env("RETENTION_CLEANUP_INTERVAL_SECONDS", 3600, minimum=60)
+
+
 def guest_chat_limit() -> int:
     """Free chat turns per session before a guest must supply their own key."""
     return _int_env("GUEST_CHAT_LIMIT", 30, minimum=1)
