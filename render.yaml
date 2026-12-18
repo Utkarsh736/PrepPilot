@@ -32,6 +32,20 @@ services:
       # It loads lazily on the first upload/retrieval instead.
       - key: EMBEDDING_PREWARM
         value: "off"
+      # Render terminates TLS in front of this service, so forwarded client
+      # IPs arrive via X-Forwarded-For through a single proxy layer. Without
+      # this every visitor would share one rate-limit bucket; the hop count
+      # keeps client-supplied header entries from minting fresh buckets.
+      # (On other hosts, set the hop count to their proxy layers instead.)
+      - key: TRUST_PROXY
+        value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      # Daily per-IP budget for server-funded (non-BYOK) chat turns, shared
+      # across that IP's sessions. Lower it before exposing provider keys to
+      # broad traffic; 0 disables.
+      - key: GUEST_CHAT_IP_DAILY_LIMIT
+        value: "100"
       # Exact Vercel origin (scheme + host, no trailing slash), e.g.
       # https://prep-pilot-xyz.vercel.app — copy it from the Vercel project
       # dashboard. Render prompts for this value when creating the service.
