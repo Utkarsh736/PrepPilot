@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from contextlib import asynccontextmanager
 
@@ -33,6 +34,7 @@ from app.config import (
     DOC_TYPES,
     INTERVIEW_TYPES,
     cors_origins,
+    guest_chat_ip_daily_limit,
     guest_chat_limit,
     max_documents_per_session,
     max_session_upload_bytes,
@@ -51,7 +53,7 @@ from app.rag.store import (
     embedding_status_info,
     prewarm_local_embeddings,
 )
-from app.security.ratelimit import RateLimitMiddleware
+from app.security.ratelimit import RateLimitMiddleware, client_ip, guest_ip_budget
 
 observability.configure_logging()
 log = logging.getLogger("preppilot")
@@ -498,9 +500,34 @@ async def chat(req: ChatRequest, request: Request):
     api_key = (req.api_key or "").strip()
     resolution = resolve_provider_info(req.provider, api_key=api_key or None)
 
+    # Per-IP daily budget for server-funded turns: the per-session cap below
+    # can be rotated away by starting a new session, this one cannot. BYOK
+    # turns are exempt (the caller's provider pays) but remain subject to the
+    # per-minute IP rate limits in the middleware.
+    ip_daily_limit = guest_chat_ip_daily_limit()
+    ip_key = client_ip(request)
+    if not resolution.byok and ip_daily_limit > 0:
+        ip_allowed, _ip_remaining, ip_retry_after = guest_ip_budget.peek(ip_key, ip_daily_limit)
+        if not ip_allowed:
+            observability.record_rate_limit("guest_ip_daily")
+            raise HTTPException(
+                429,
+                "Daily free chat limit for your network has been reached. "
+                "Add your own provider API key in the sidebar to keep chatting "
+                "(your key is never stored); starting a new session does not "
+                "reset this limit, which resets at midnight UTC.",
+                headers={
+                    "X-Guest-IP-Limit": str(ip_daily_limit),
+                    "X-Guest-IP-Remaining": "0",
+                    "Retry-After": str(max(1, math.ceil(ip_retry_after))),
+                },
+            )
+
     allowed, _remaining = sess.consume_chat_quota(
         session, guest_chat_limit(), byok=resolution.byok
     )
+    if not resolution.byok and allowed and ip_daily_limit > 0:
+        guest_ip_budget.record(ip_key)
     if not allowed:
         raise HTTPException(
             429,

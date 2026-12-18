@@ -16,6 +16,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -130,6 +131,56 @@ class RateLimiter:
             remaining=min(overall.remaining, specific.remaining),
             reset_after=max(overall.reset_after, specific.reset_after),
         )
+
+
+class DailyGuestBudget:
+    """Process-local per-IP daily counter for server-funded chat turns.
+
+    This is the deployment-wide backstop behind the per-session guest cap:
+    rotating to a fresh session does not reset it. It resets on restart and
+    is not shared between instances (like the token buckets above), so it is
+    a guardrail for the supported single-instance deployment, not a durable
+    quota across a fleet — see the Deployment section of the README.
+    """
+
+    def __init__(self) -> None:
+        self._counts: dict[tuple[str, str], int] = {}
+        self._lock = threading.Lock()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._counts.clear()
+
+    def _prune_locked(self, today: str) -> None:
+        for key in [key for key in self._counts if key[0] != today]:
+            self._counts.pop(key, None)
+
+    @staticmethod
+    def _day_start(now: datetime) -> datetime:
+        return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def peek(self, key: str, limit: int, now: datetime | None = None) -> tuple[bool, int, float]:
+        """(allowed, remaining, retry_after_seconds) without consuming."""
+        moment = now or datetime.now(UTC)
+        day = moment.date().isoformat()
+        with self._lock:
+            self._prune_locked(day)
+            used = self._counts.get((day, key), 0)
+        if limit <= 0 or used < limit:
+            return True, max(0, limit - used), 0.0
+        retry = (self._day_start(moment) + timedelta(days=1) - moment).total_seconds()
+        return False, 0, max(1.0, retry)
+
+    def record(self, key: str, now: datetime | None = None) -> None:
+        moment = now or datetime.now(UTC)
+        day = moment.date().isoformat()
+        with self._lock:
+            self._prune_locked(day)
+            self._counts[(day, key)] = self._counts.get((day, key), 0) + 1
+
+
+#: Shared budget consulted by the chat endpoint for non-BYOK turns.
+guest_ip_budget = DailyGuestBudget()
 
 
 def client_ip(request: Request) -> str:

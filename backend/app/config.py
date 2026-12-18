@@ -237,6 +237,18 @@ def guest_chat_limit() -> int:
     return _int_env("GUEST_CHAT_LIMIT", 30, minimum=1)
 
 
+def guest_chat_ip_daily_limit() -> int:
+    """Server-funded chat turns per client IP per UTC day. Zero disables.
+
+    The per-session guest cap alone is trivially rotated (start a new
+    session, get a fresh allowance), so when the deployment pays for the
+    provider calls, each IP also gets a daily budget shared across all its
+    sessions. Bring-your-own-key turns are exempt — the visitor's provider
+    pays for those — but still subject to the per-minute IP rate limits.
+    """
+    return _int_env("GUEST_CHAT_IP_DAILY_LIMIT", 100, minimum=0)
+
+
 def trust_proxy() -> bool:
     return _bool("TRUST_PROXY", False)
 
